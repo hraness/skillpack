@@ -1,5 +1,15 @@
 # Changelog
 
+## local-efficiency 0.14.0 - 2026-12-01
+
+- New `pr-wait` command: wait for a pull request to merge or fail and get one
+  line back, with the failing check's log link when it fails. It asks GitHub
+  once a minute and prints nothing in between, so a background wait costs an
+  agent no turns.
+- The managed Codex and Claude guidance now says to queue squash auto-merge
+  when a pull request opens and to wait with one background `pr-wait` instead
+  of watching CI in the foreground or polling it with repeated commands.
+
 ## local-efficiency 0.13.1 - 2026-11-28
 
 - A run now waits 5 seconds instead of 20 before it may borrow idle CPU
