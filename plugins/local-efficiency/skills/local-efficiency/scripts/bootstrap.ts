@@ -78,6 +78,7 @@ const commandScripts = Object.freeze([
   "hra-disk-guard.ts",
   "hra-chrome",
   "hra-chrome-restart.ts",
+  "pr-wait.ts",
 ]);
 const atetArtifacts = Object.freeze([
   Object.freeze({
@@ -446,6 +447,7 @@ export function commandTargets(
     ["hra-disk-guard", "hra-disk-guard.ts"],
     ["hra-chrome", "hra-chrome"],
     ["hra-chrome-restart", "hra-chrome-restart.ts"],
+    ["pr-wait", "pr-wait.ts"],
   ].map(([name, script]) => [
     join(bunBin, name as string),
     join(targetSkillRoot, "scripts", script as string),

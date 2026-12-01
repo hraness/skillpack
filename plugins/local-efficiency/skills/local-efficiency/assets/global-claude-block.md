@@ -6,6 +6,12 @@
 - Prefer repository-owned workload identities, OIDC trusted publishing, GitHub Apps, and narrowly scoped machine identities over personal sessions or long-lived credentials. Keep provider and repository access controls intact.
 - Ask the user only for a material product choice, missing authority or credentials, an out-of-scope destructive action, or a release failure that cannot be handled safely and autonomously.
 
+## Pull request delivery
+
+- When you open a pull request where the repository allows auto-merge, queue squash auto-merge in the same step: `gh pr merge --auto --squash --match-head-commit <pushed SHA> <number>`. GitHub merges it the moment its required checks pass. A pull request opened for the owner's review gets the `hold` label and no auto-merge.
+- Don't watch CI in the foreground or poll it with repeated commands. Start one `pr-wait <number>` with `run_in_background` (or the Monitor tool), then continue with work that doesn't need the merged commit, or end the turn; its exit wakes you.
+- Act on its line: `merged`, verify the commit on the base branch and continue; `failed`, read that job's log, fix the cause, push and start a new wait (auto-merge stays queued); `green`, queue auto-merge or merge; `conflict`, merge the base branch in and push.
+
 ## Local scheduling
 
 - Run broad builds, repository-wide checks and full gates, native work, packaging, and browser suites through `host-run` when it is installed (`host-run --mode=shared|heavy|exclusive --lane=compute|browser|browser-auth|mac-native|mac-ui --label=LABEL -- COMMAND ...`), unless the repository's own check script already schedules itself. Use `--lane=mac-ui` for native work that drives or shows UI (XCUITest, native journeys that open windows, computer use or AppleScript against our own apps, Simulator.app in front); a workstation runs it here only while the owner is idle at an unlocked screen (not typing, watching video or on a call), otherwise sends it to the configured Mac, and fails closed if that Mac is unreachable. Don't bypass the placement. Use `--mode=heavy` for builds and repository-wide checks: a workstation keeps heavy and exclusive compute here while the owner is idle or away and this Mac has room, sends it to another Mac otherwise, and falls back to running here at background priority. Pass `--local` when the run must stay on this Mac: its outputs are used here (a binary to install or run), or it needs local-only state, credentials, private data, a fixed port, or a device. Narrow single-file checks need no lease.

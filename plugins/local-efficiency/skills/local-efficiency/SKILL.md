@@ -662,6 +662,19 @@ Use `--reuse --ttl-minutes=N` only for deterministic focused commands. Force a
 real run after relevant environment or external state changes. Failed commands
 are reported for diagnosis but never reused as success.
 
+## Waiting for a pull request
+
+`pr-wait <number|url|branch>` waits for a pull request without spending agent
+turns: it asks GitHub through `gh` once a minute, stays quiet while checks run,
+and prints one line when there is something to do. `merged` (exit 0) names the
+merge commit; `failed` (1) names the required check and links its log; `green`
+(2) means the required checks passed but nothing is merging it (auto-merge not
+queued, a draft, or still open five minutes later); `closed` (3), `conflict`
+(4), `timeout` (5, default 6 hours) and `error` (6, five gh failures in a row)
+cover the rest. Queue squash auto-merge when the pull request opens, then run
+one `pr-wait` in the background and keep working. It only reads: it never
+merges, pushes, reruns or comments. Don't hold a host-run lease around it.
+
 ## Complete-history CI
 
 A complete-history policy is not permission to fetch every live branch. Start

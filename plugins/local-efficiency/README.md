@@ -33,6 +33,7 @@ Bootstrap links these into the configured Bun `bin` directory:
 | `hra-disk-guard` | Local disk-pressure audit and bounded cleanup targets |
 | `hra-chrome` | Provisioned Chrome for Testing launcher for agent runs |
 | `hra-chrome-restart` | Graceful restart of the signed-in Chrome via `open -a` |
+| `pr-wait` | Waits for a pull request to merge or fail and prints one line, so an agent spends no turns watching CI |
 
 ## Try it
 
