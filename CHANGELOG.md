@@ -3,12 +3,15 @@
 ## local-efficiency 0.17.0 - 2026-12-02
 
 - The managed Claude and Codex guidance no longer sends pull requests to the
-  owner for review. The owner reviews no pull requests: an agent that did not
-  write a change reviews it when it needs more than its checks, the author fixes what
-  that review finds, and the pull request merges. `hold` now only marks a pull
-  request that waits on something other than review, such as another change or
-  a release window. On 2026-12-02 a session held a launcher fix for the owner's
-  review, and the owner answered that they should never need to review anything.
+  owner for review. The owner reviews no pull requests. When a change needs
+  more than its checks, it stays a draft without auto-merge until an agent
+  that did not write it has reviewed it; the author fixes the findings that
+  hold up, marks it ready and queues auto-merge on the reviewed commit.
+  `hold` now only marks a pull request that waits on something other than
+  review, such as another change or a release window, and the session that
+  set it removes it. On 2026-12-02 a session held a launcher fix for the
+  owner's review, and the owner said they should never need to review
+  anything.
 
 ## local-efficiency 0.16.1 - 2026-12-02
 
