@@ -57,6 +57,7 @@ import {
   computeYieldWatcher,
   localLoadPerCore,
   macUiHandoffWatcher,
+  pinnedHere,
   placeCompute,
   placeMacUi,
   remoteLoadPerCore,
@@ -1497,8 +1498,14 @@ async function placeHeavyCompute(options: HostRunOptions, environment: NodeJS.Pr
         testMilliseconds(environment, "LOCAL_EFFICIENCY_PRESENCE_POLL_MS", Math.max(config.pollSeconds, 5) * 1_000),
       );
   if (options.local === true) {
-    if (compute !== null || config !== null) console.error(`[host-run] placing ${options.label} on ${thisHostName()}: --local`);
-    return { kind: "here", watch: yieldWatch(probe === null || config === null ? null : await safeSample(probe, config)) };
+    const presence = probe === null || config === null ? null : await safeSample(probe, config);
+    if (compute !== null) {
+      const load = presence?.facts.load?.local ?? localLoadPerCore();
+      console.error(`[host-run] placing ${options.label} on ${thisHostName()}: ${pinnedHere(load)}`);
+    } else if (config !== null) {
+      console.error(`[host-run] placing ${options.label} on ${thisHostName()}: --local`);
+    }
+    return { kind: "here", watch: yieldWatch(presence) };
   }
   if (compute === null) {
     return { kind: "here", watch: yieldWatch(probe === null || config === null ? null : await safeSample(probe, config)) };

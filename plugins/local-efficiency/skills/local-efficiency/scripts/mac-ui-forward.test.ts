@@ -1321,6 +1321,15 @@ describe("presence-aware heavy compute (fixture presence, fake ssh)", () => {
         expect(result.stdout).toContain(expected);
         expect(result.stderr).toContain(line);
       }
+      // --local keeps the run here and says this Mac's load; on a loaded Mac it says tests and checks don't need the pin.
+      for (const [local, hint] of [[2, true], [0.1, false]] as const) {
+        setFacts(f, { load: { local, remote: 0.5 } });
+        const pinned = hostRun(f, f.local, ["--mode=heavy", "--local", "--label=build", "--", ...where], env);
+        expect(pinned.status, pinned.stderr).toBe(0);
+        expect(pinned.stdout).toContain("forwarded=0");
+        expect(pinned.stderr).toMatch(new RegExp(`placing build on \\S+: --local, load ${local.toFixed(1)}/core here`, "u"));
+        expect(pinned.stderr.includes("tests and checks don't need --local")).toBe(hint);
+      }
       // The other Mac reports its real load when the fixture leaves it out.
       setFacts(f, { load: { local: 0 } });
       const measured = hostRun(f, f.local, ["--mode=heavy", "--label=build", "--", ...where], env);
