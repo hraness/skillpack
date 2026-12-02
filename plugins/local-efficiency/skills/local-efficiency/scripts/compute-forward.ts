@@ -187,7 +187,7 @@ export async function forwardComputeRun(
       + ` (${describeForwardedHead(plan, payload)}, run ${id}`
       + `${sentNames.length > 0 ? `, env ${sentNames.join(" ")}` : ""}`
       + `${environment.kept.length > 0 ? `, not sent: ${environment.kept.join(" ")}` : ""});`
-      + " pass --local to run here",
+      + " its output and exit code come back here; --local is only for runs whose files must stay here",
     );
     started = true;
     const startedAt = Date.now();

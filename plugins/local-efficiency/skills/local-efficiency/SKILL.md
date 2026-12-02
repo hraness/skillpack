@@ -386,9 +386,13 @@ move.
 Pass `--local` to keep a heavy run on this Mac when it needs this Mac: its
 outputs are used here (a binary to install or run, an app bundle, files
 another local step reads), it reads local-only state, credentials or private
-data, it binds a fixed port, or it talks to an attached device. Nested runs
-inside a lease and `mac-native` runs, `--full-cpu` included, are never
-forwarded.
+data, it binds a fixed port, or it talks to an attached device. Tests, lint
+and checks don't need it: a forwarded run's output and exit code come back
+here, and the other Mac often has a warm workspace for the repository. A
+pinned run says this Mac's load on its placement line
+(`placing LABEL on HOST: --local, load 2.9/core here`) and, at 0.5 per core
+or more, that tests and checks don't need the pin. Nested runs inside a lease
+and `mac-native` runs, `--full-cpu` included, are never forwarded.
 
 ## Presence-aware placement
 

@@ -75,6 +75,18 @@ export function placeCompute(presence: Presence, capacity: Capacity): Placement 
   return { here: false, reason: `${owner}, but ${capacity.remoteName} is less loaded (${loads})` };
 }
 
+/**
+ * Why a heavy run pinned with --local stays here. On a loaded Mac it also says
+ * what the pin costs, since a pinned test or check waits behind everything
+ * else here while its output would come back the same from the other Mac.
+ */
+export function pinnedHere(localLoadPerCore: number): string {
+  const reason = `--local, load ${load(localLoadPerCore)} here`;
+  if (localLoadPerCore < spareLoadPerCore) return reason;
+  return `${reason}; tests and checks don't need --local, and without it host-run`
+    + " may run them on the other Mac, often in a warm workspace";
+}
+
 /** The other Mac's load per core over the existing ssh channel, or null. */
 export function remoteLoadPerCore(deps: ForwardDependencies, config: RemoteForwardConfig): number | null {
   if (!existsSync(remoteScriptPath)) return null;

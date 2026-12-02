@@ -1,5 +1,18 @@
 # Changelog
 
+## local-efficiency 0.16.0 - 2026-12-02
+
+- A heavy run pinned with `--local` on a Mac that forwards compute now says
+  this Mac's load on its placement line, and at 0.5 per core or more that
+  tests and checks don't need `--local`. On 2026-12-01 and 12-02, 62 Rust
+  runs pinned to a workstation at about 3 load per core took a median 396 s,
+  while the other Mac ran the same repository's tests in a median 109 s.
+- The forwarding line no longer ends with "pass --local to run here". It says
+  the output and exit code come back here and that `--local` is for runs
+  whose files must stay on this Mac.
+- The managed Codex and Claude guidance says tests, lint and checks don't need
+  `--local`.
+
 ## local-efficiency 0.15.0 - 2026-12-01
 
 - The managed Codex and Claude guidance now hands a pull request to the OH
