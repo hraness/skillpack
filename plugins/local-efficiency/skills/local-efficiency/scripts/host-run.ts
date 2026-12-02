@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   fstatSync,
@@ -2270,9 +2270,37 @@ function usage(): string {
   ].join("\n");
 }
 
+// Probe without a workload. Once execution passes to Router, its result is final.
+function installedComputeRouter(): string | null {
+  const configured = process.env.OH_ROUTER_BIN;
+  const candidates = configured
+    ? [configured]
+    : [join(homedir(), ".local", "bin", "oh-router"), "/opt/homebrew/bin/oh-router",
+      "/usr/local/bin/oh-router", "/usr/bin/oh-router"];
+  const router = candidates.find((path) => isAbsolute(path) && existsSync(path));
+  if (!router) return null;
+  const probe = spawnSync(router, ["compute", "capabilities", "--json"], {
+    stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 2_000, maxBuffer: 8_192,
+  });
+  if (probe.status !== 0) return null;
+  try {
+    const capabilities = JSON.parse(probe.stdout);
+    return capabilities?.version === 1 && capabilities.run === true ? router : null;
+  } catch {
+    return null;
+  }
+}
+
 if (import.meta.main) {
   try {
-    const action = parseHostRunCli(process.argv.slice(2));
+    const args = process.argv.slice(2);
+    // Bun closes descriptors above stderr on execve. A nested run needs the
+    // original descriptors to verify that the outer permit covers its command.
+    const action = parseHostRunCli(args);
+    if (action.kind === "run" && process.env.LOCAL_EFFICIENCY_LEASE === undefined) {
+      const router = installedComputeRouter();
+      if (router !== null) process.execve(router, [router, "compute", "run", ...args], process.env);
+    }
     if (action.kind === "help") {
       console.log(usage());
       process.exitCode = 0;

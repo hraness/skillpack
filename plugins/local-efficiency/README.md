@@ -35,6 +35,10 @@ Bootstrap links these into the configured Bun `bin` directory:
 | `hra-chrome-restart` | Graceful restart of the signed-in Chrome via `open -a` |
 | `pr-wait` | Waits for a pull request to merge or fail and prints one line, so an agent spends no turns watching CI |
 
+When the installed OH Router supports command execution, `host-run` passes its arguments to
+`oh-router compute run`. Existing scripts keep their flags, output and exit status. Use
+`oh-router compute status --json` to see how many permits are reserved and what is waiting.
+
 ## Try it
 
 Preview the baseline without writing:

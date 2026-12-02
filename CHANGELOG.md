@@ -1,5 +1,10 @@
 # Changelog
 
+## local-efficiency 0.18.0 - 2026-12-02
+
+- The installed `host-run` command uses OH Router when it advertises support for command execution. Both versions use the same machine permits. Older installations continue to run the bundled scheduler.
+- Use `oh-router compute status --json` on a supporting Router to see reservations and waiting commands, including permits still held after a wrapper exits.
+
 ## local-efficiency 0.17.1 - 2026-12-02
 
 - Heavy compute forwarded to another Mac now gives way to that Mac's CI, as

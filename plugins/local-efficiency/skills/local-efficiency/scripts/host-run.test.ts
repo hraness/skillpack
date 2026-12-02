@@ -67,6 +67,67 @@ function isolatedEnvironment(): NodeJS.ProcessEnv {
 }
 
 describe("host-wide resource wrapper", () => {
+  test("hands a command to a supporting Router exactly once and preserves its arguments and result", () => {
+    const root = mkdtempSync(join(tmpdir(), "host-run-router-"));
+    try {
+      const router = join(root, "oh-router");
+      const log = join(root, "router.log");
+      writeFileSync(router, [
+        "#!/bin/sh",
+        `if [ "$1 $2" = "compute capabilities" ]; then echo '{"version":1,"run":true}'; exit 0; fi`,
+        'printf "%s\\n" "$@" >>"$CALL_LOG"',
+        'cat; echo "from router" >&2; exit 73',
+      ].join("\n"), { mode: 0o700 });
+      const args = ["--mode=heavy", "--label=handoff", "--", "command", "two words", "--literal", ""];
+      const env = { ...process.env, OH_ROUTER_BIN: router, CALL_LOG: log };
+      delete env.LOCAL_EFFICIENCY_LEASE;
+      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-run.ts"), ...args], {
+        env, stdin: Buffer.from("input"), stdout: "pipe", stderr: "pipe",
+      });
+      expect(result.exitCode).toBe(73);
+      expect(result.stdout.toString()).toBe("input");
+      expect(result.stderr.toString()).toBe("from router\n");
+      expect(readFileSync(log, "utf8")).toBe(["compute", "run", ...args, ""].join("\n"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the standalone entry point on a Router without the compute capability", () => {
+    const root = mkdtempSync(join(tmpdir(), "host-run-older-router-"));
+    try {
+      const router = join(root, "oh-router");
+      writeFileSync(router, '#!/bin/sh\necho unknown-command >&2\nexit 1\n', { mode: 0o700 });
+      const env = { ...process.env, OH_ROUTER_BIN: router };
+      delete env.LOCAL_EFFICIENCY_LEASE;
+      // A fixture allocator keeps this fallback independent of the installed Router and host load.
+      const allocator = join(root, "coordinator.mjs");
+      writeFileSync(allocator, `
+        import { openSync, closeSync } from "node:fs";
+        export function createHostResourceCoordinator() {
+          return {async withLease(claims, run) {
+            const fd = openSync("/dev/null", "r");
+            try { return await run({inheritedFileDescriptor: fd}); }
+            finally { closeSync(fd); }
+          }};
+        }
+      `);
+      Object.assign(env, {
+        ATET_HOST_RESOURCES_MODULE: allocator, LOCAL_EFFICIENCY_STATE_ROOT: join(root, "scheduler"),
+        LOCAL_EFFICIENCY_TELEMETRY: "off", XDG_CONFIG_HOME: root,
+      });
+      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-run.ts"),
+        "--label=old-router", "--", "/bin/sh", "-c", "echo standalone; exit 13"], {
+        env, stdout: "pipe", stderr: "pipe",
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(13);
+      expect(result.stdout.toString()).toBe("standalone\n");
+      expect(result.stderr.toString()).toContain("admitted old-router");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("uses the established 1/2/all weighted model", () => {
     expect(permitCapacity(18)).toBe(6);
     expect(permitCapacity(16)).toBe(6);

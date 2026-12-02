@@ -8,7 +8,7 @@
 # Guidelines
 
 - Keep the skill local-only and preserve useful agent fan-out.
-- Keep scripts standalone from other product packages except for the explicitly resolved, immutable Atet host-resource runtime.
+- Keep the fallback scheduler standalone with its pinned Atet runtime. The installed host-run entry point may delegate to an OH Router CLI that advertises command execution support.
 - Keep throughput telemetry private, bounded, path-free, and separate from Atet's scheduler state. Telemetry failure must never change a child command result.
 - Default audits to read-only. Require exact paths for worktree removal and preserve every repository final gate.
 - Test mutations in temporary fixtures. Never let tests write real global Codex state, repositories, or plugin configuration.
