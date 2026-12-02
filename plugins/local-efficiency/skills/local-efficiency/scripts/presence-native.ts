@@ -3,7 +3,7 @@
  * process of its own.
  *
  * CoreGraphics can deadlock inside the call: on one Mac between 2026-11-28 and
- * 11-30, 22 `host-run presence` runs never returned, each stopped in
+ * 11-30, 18 `host-run presence` runs never returned, each stopped in
  * CGEventSourceSecondsSinceLastEventType, where SkyLight's CGSEventSourceForID
  * called CGSEventSourceShutdown and waited on a lock its own thread held. No
  * deadline inside the process can end that, so host-run asks this process

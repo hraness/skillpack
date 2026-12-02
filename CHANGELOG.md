@@ -3,7 +3,7 @@
 ## local-efficiency 0.16.1 - 2026-12-02
 
 - `host-run` no longer hangs when macOS hangs while reporting key idle time.
-  Between 2026-11-28 and 11-30, 22 `host-run presence` runs on one Mac never
+  Between 2026-11-28 and 11-30, 18 `host-run presence` runs on one Mac never
   returned and kept their worktrees in use: the macOS call that reports how
   long ago a key was pressed deadlocked inside the system library. Key,
   display and lock state now come from a small reader process. host-run ends
