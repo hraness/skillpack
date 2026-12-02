@@ -2238,7 +2238,11 @@ async function printPresence(): Promise<number> {
     console.log(JSON.stringify({ available: false, reason: "presence needs macOS" }, null, 2));
     return 1;
   }
-  const presence = await samplePresence(probe, config);
+  const presence = await safeSample(probe, config);
+  if (presence === null) {
+    console.log(JSON.stringify({ available: false, reason: "presence check failed" }, null, 2));
+    return 1;
+  }
   const macUi = placeMacUi(presence);
   console.log(JSON.stringify({
     available: true,

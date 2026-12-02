@@ -7,6 +7,7 @@ import {
   type PresenceFacts,
   type ProcessInfo,
   classifyPresence,
+  nativeReader,
   parseRemoteLoad,
   presenceProbe,
   videoAssertions,
@@ -133,6 +134,124 @@ describe("presence probe", () => {
     // Loose bound: a loaded CI runner is slower than a workstation.
     expect(facts.elapsedMs).toBeLessThan(3_000);
   }, 30_000);
+});
+
+/**
+ * A stand-in for presence-native.ts. `answer` answers every line, `hang`
+ * blocks its JS thread in a native wait on the first line (as SkyLight's
+ * self-deadlock does), `garbage` answers with text, `exit` exits.
+ */
+const fakeReader = `
+import { createInterface } from "node:readline";
+const mode = process.argv[2];
+let count = 0;
+createInterface({ input: process.stdin })
+  .on("line", () => {
+    count += 1;
+    if (mode === "hang") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    if (mode === "exit") process.exit(3);
+    if (mode === "garbage") process.stdout.write("not facts\\n");
+    else process.stdout.write(JSON.stringify({
+      count, cwd: process.cwd(), displaysAwake: 1, displaysOnline: 1,
+      inputIdleSeconds: 40, keyIdleSeconds: 50, locked: false, pid: process.pid,
+    }) + "\\n");
+  })
+  .on("close", () => process.exit(0));
+`;
+
+async function readersLeft(root: string, waitMilliseconds = 3_000): Promise<string> {
+  const until = Date.now() + waitMilliseconds;
+  for (;;) {
+    const found = Bun.spawnSync(["pgrep", "-f", root]).stdout.toString().trim();
+    if (found === "" || Date.now() > until) return found;
+    await Bun.sleep(50);
+  }
+}
+
+describe("input and display reader", () => {
+  const withReader = async (run: (command: (mode: string) => string[], root: string) => Promise<void>): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), "le-presence-reader-"));
+    try {
+      const script = join(root, "reader.ts");
+      writeFileSync(script, fakeReader);
+      await run((mode) => [process.execPath, script, mode], root);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  };
+
+  test("answers from one long-lived reader that runs in / and shares a read in flight", async () => {
+    await withReader(async (command, root) => {
+      const reader = nativeReader(command("answer"), 20_000);
+      try {
+        const [first, joined] = await Promise.all([reader.read(), reader.read()]);
+        const second = await reader.read();
+        const seen = (facts: object) => facts as { count: number; cwd: string; pid: number };
+        expect(first.keyIdleSeconds).toBe(50);
+        expect(seen(joined)).toEqual(seen(first));
+        expect(seen(first).count).toBe(1);
+        expect(seen(second).count).toBe(2);
+        expect(seen(second).pid).toBe(seen(first).pid);
+        expect(seen(first).cwd).toBe("/");
+      } finally {
+        reader.close();
+      }
+      expect(await readersLeft(root)).toBe("");
+    });
+  }, 30_000);
+
+  test("a reader stuck in a native call is ended at the deadline and the next read starts another", async () => {
+    await withReader(async (command, root) => {
+      const reader = nativeReader(command("hang"), 1_500);
+      try {
+        await expect(reader.read()).rejects.toThrow("did not answer in 1.5 s; its reader was stopped");
+        expect(await readersLeft(root)).toBe("");
+        await expect(reader.read()).rejects.toThrow("did not answer");
+        expect(await readersLeft(root)).toBe("");
+      } finally {
+        reader.close();
+      }
+    });
+  }, 30_000);
+
+  test("a wrong answer or an exit fails the read and drops that reader", async () => {
+    await withReader(async (command, root) => {
+      const garbage = nativeReader(command("garbage"), 20_000);
+      await expect(garbage.read()).rejects.toThrow("answered with something else");
+      const exits = nativeReader(command("exit"), 20_000);
+      await expect(exits.read()).rejects.toThrow("exited (code 3)");
+      const missing = nativeReader([join(root, "no-such-reader")], 20_000);
+      await expect(missing.read()).rejects.toThrow();
+      expect(await readersLeft(root)).toBe("");
+    });
+  }, 30_000);
+
+  test("never keeps its process alive, and a stuck reader goes with the deadline", async () => {
+    await withReader(async (command, root) => {
+      const script = join(root, "uses-reader.ts");
+      writeFileSync(script, `
+import { nativeReader } from ${JSON.stringify(join(import.meta.dir, "presence.ts"))};
+const reader = nativeReader(JSON.parse(process.argv[2]), Number(process.argv[3]));
+try {
+  console.log("answered", (await reader.read()).keyIdleSeconds);
+} catch (error) {
+  console.log("failed", error.message);
+}
+`);
+      for (const [mode, deadline, said] of [["answer", 20_000, "answered 50"], ["hang", 1_000, "failed"]] as const) {
+        const started = Date.now();
+        const run = Bun.spawnSync([process.execPath, script, JSON.stringify(command(mode)), String(deadline)], {
+          cwd: root,
+          timeout: 15_000,
+        });
+        expect(run.stdout.toString()).toStartWith(said);
+        expect(run.exitCode).toBe(0);
+        // Well under the 20 s deadline: an idle reader must not hold the process open.
+        expect(Date.now() - started).toBeLessThan(12_000);
+        expect(await readersLeft(root)).toBe("");
+      }
+    });
+  }, 60_000);
 });
 
 describe("remote load", () => {

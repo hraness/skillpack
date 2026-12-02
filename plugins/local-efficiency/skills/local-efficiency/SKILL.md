@@ -444,6 +444,13 @@ Where the work goes:
   UI run, display-sleep assertions from processes started after the run
   began are ignored, so the app under test does not count as video; video in
   an app that was already open does.
+- **The check does not answer.** Key, display and lock state come from a
+  small reader process, because the macOS call behind them can hang. If it
+  does not answer within 5 s, host-run ends it with TERM and counts the check
+  as failed: a `mac-ui` run goes to the other Mac, heavy compute is forwarded
+  (or runs here if the other Mac is unreachable), and a run already going
+  tries again at its next check. `host-run presence` says
+  `presence check failed` and exits 1.
 - **The other Mac is unreachable.** A UI run waits, rechecking presence and
   retrying the other Mac each minute, for up to `waitMinutes` (default 60),
   then exits 69. It runs here as soon as the owner is idle, and never while

@@ -5,13 +5,17 @@
  * times from the HID system (no Input Monitoring needed), the session's lock
  * state, display sleep, CoreAudio and CoreMediaIO "running somewhere" flags,
  * and power assertions. A fixture file can stand in for all of it in tests.
+ * Input, display and lock state come from a reader process (presence-native.ts)
+ * with a deadline, because CoreGraphics can deadlock inside the call.
  */
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
 import type { DeviceState } from "./presence-devices";
+import type { NativeFacts } from "./presence-native";
 
 export type VideoAssertion = {
   readonly name: string;
@@ -163,21 +167,123 @@ export function classifyPresence(facts: PresenceFacts, keyIdleMinutes: number): 
 
 // ---- system probe (macOS) ----
 
-function openNative() {
-  const cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", {
-    CGDisplayIsAsleep: { args: [FFIType.u32], returns: FFIType.bool },
-    CGEventSourceSecondsSinceLastEventType: { args: [FFIType.i32, FFIType.u32], returns: FFIType.f64 },
-    CGGetOnlineDisplayList: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
-    CGSessionCopyCurrentDictionary: { args: [], returns: FFIType.ptr },
-  });
-  const cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", {
-    CFBooleanGetValue: { args: [FFIType.ptr], returns: FFIType.bool },
-    CFDictionaryGetValue: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
-    CFRelease: { args: [FFIType.ptr], returns: FFIType.void },
-    CFStringCreateWithCString: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
-  });
-  const lockedKey = cf.symbols.CFStringCreateWithCString(null, ptr(Buffer.from("CGSSessionScreenIsLocked\0")), 0x0800_0100);
-  return { cf, cg, lockedKey };
+/** Deadline for one answer from the input and display reader; past it the reader is stopped. */
+const nativeDeadlineMilliseconds = 5_000;
+
+export type NativeReader = {
+  /** One sample; fails when the reader misses the deadline, answers wrongly or exits. */
+  readonly read: () => Promise<NativeFacts>;
+  /** Stops the reader process, if one runs. */
+  readonly close: () => void;
+};
+
+function isNativeFacts(value: unknown): value is NativeFacts {
+  if (typeof value !== "object" || value === null) return false;
+  const facts = value as Record<string, unknown>;
+  return ["keyIdleSeconds", "inputIdleSeconds", "displaysOnline", "displaysAwake"]
+    .every((key) => typeof facts[key] === "number" && Number.isFinite(facts[key]))
+    && typeof facts.locked === "boolean";
+}
+
+/**
+ * Input, display and lock state from a long-lived reader process. A reader
+ * that misses the deadline, answers with anything but the facts, or exits is
+ * ended with SIGTERM and that read fails; the next read starts a new reader.
+ * The reader runs in `/`, so a stuck one never holds a worktree, and it never
+ * keeps this process alive: only a read in flight does, for at most the
+ * deadline.
+ */
+export function nativeReader(
+  command: readonly string[] = [process.execPath, fileURLToPath(new URL("./presence-native.ts", import.meta.url))],
+  deadlineMilliseconds = nativeDeadlineMilliseconds,
+): NativeReader {
+  type Waiting = {
+    readonly reject: (error: Error) => void;
+    readonly resolve: (facts: NativeFacts) => void;
+    readonly timer: ReturnType<typeof setTimeout>;
+  };
+  let child: ChildProcess | null = null;
+  let received = "";
+  let waiting: Waiting | null = null;
+  let pending: Promise<NativeFacts> | null = null;
+
+  const settle = (outcome: { readonly facts: NativeFacts } | { readonly error: Error }): void => {
+    const current = waiting;
+    if (current === null) return;
+    waiting = null;
+    clearTimeout(current.timer);
+    if ("facts" in outcome) current.resolve(outcome.facts);
+    else current.reject(outcome.error);
+  };
+  const forget = (reader: ChildProcess): boolean => {
+    if (child !== reader) return false;
+    child = null;
+    received = "";
+    return true;
+  };
+  const stop = (reader: ChildProcess): void => {
+    forget(reader);
+    reader.kill("SIGTERM");
+  };
+  const start = (): ChildProcess => {
+    const reader = spawn(command[0]!, command.slice(1), { cwd: "/", stdio: ["pipe", "pipe", "ignore"] });
+    reader.unref();
+    const output = reader.stdout!;
+    (output as { unref?: () => void }).unref?.();
+    output.setEncoding("utf8");
+    output.on("data", (chunk: string) => {
+      if (child !== reader) return;
+      received += chunk;
+      const end = received.indexOf("\n");
+      if (end < 0) return;
+      const line = received.slice(0, end);
+      received = received.slice(end + 1);
+      let facts: unknown;
+      try {
+        facts = JSON.parse(line);
+      } catch {
+        facts = null;
+      }
+      if (isNativeFacts(facts)) {
+        settle({ facts });
+      } else {
+        stop(reader);
+        settle({ error: new Error("the input and display reader answered with something else; it was stopped") });
+      }
+    });
+    // EPIPE when the reader has already exited; its exit event fails the read.
+    reader.stdin!.on("error", () => {});
+    reader.once("error", (error) => {
+      if (forget(reader)) settle({ error: new Error(`the input and display reader did not start: ${error.message}`) });
+    });
+    reader.once("exit", (code, signal) => {
+      if (forget(reader)) settle({ error: new Error(`the input and display reader exited (${signal ?? `code ${code}`})`) });
+    });
+    return reader;
+  };
+
+  return {
+    close: () => {
+      if (child !== null) stop(child);
+    },
+    read: () => {
+      if (pending !== null) return pending;
+      const reader = child ?? (child = start());
+      // Anything left over from an earlier answer is stale.
+      received = "";
+      pending = new Promise<NativeFacts>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          stop(reader);
+          settle({ error: new Error(`input and display state did not answer in ${deadlineMilliseconds / 1_000} s; its reader was stopped`) });
+        }, deadlineMilliseconds);
+        waiting = { reject, resolve, timer };
+        reader.stdin!.write("\n");
+      }).finally(() => {
+        pending = null;
+      });
+      return pending;
+    },
+  };
 }
 
 const procPidTbsdInfo = 3;
@@ -319,7 +425,9 @@ function readDevicesInWorker(state: DeviceWorker): Promise<DeviceState | null> {
 }
 
 function systemProbe(): PresenceProbe {
-  const native = openNative();
+  const native = nativeReader();
+  // A reader stuck in CoreGraphics never reads the end of its input, so end it here.
+  process.once("exit", () => native.close());
   const worker: DeviceWorker = { pending: null, worker: null };
   let sharingCached = false;
   let sharingCheckedAt = Number.NEGATIVE_INFINITY;
@@ -328,25 +436,7 @@ function systemProbe(): PresenceProbe {
       const started = performance.now();
       const assertions = readAssertions();
       const devices = readDevicesInWorker(worker);
-      const cg = native.cg.symbols;
-      // HID system state counts hardware input only; 10 is key down, 12 flags changed, ~0 any input.
-      const keyIdleSeconds = Math.min(
-        cg.CGEventSourceSecondsSinceLastEventType(1, 10),
-        cg.CGEventSourceSecondsSinceLastEventType(1, 12),
-      );
-      const inputIdleSeconds = cg.CGEventSourceSecondsSinceLastEventType(1, 0xffff_ffff);
-      const displays = new Uint32Array(32);
-      const count = new Uint32Array(1);
-      cg.CGGetOnlineDisplayList(32, ptr(displays), ptr(count));
-      const online = [...displays.subarray(0, count[0]!)];
-      let locked = false;
-      const session = cg.CGSessionCopyCurrentDictionary();
-      if (session !== null) {
-        const value = native.cf.symbols.CFDictionaryGetValue(session, native.lockedKey);
-        locked = value !== null && native.cf.symbols.CFBooleanGetValue(value);
-        native.cf.symbols.CFRelease(session);
-      }
-      const deviceState = await devices;
+      const [input, deviceState] = await Promise.all([native.read(), devices]);
       // The process-table scan is the costliest read; a share lasts minutes, so reuse it for 10 s.
       if (performance.now() - sharingCheckedAt > 10_000) {
         sharingCached = processRunning("screensharingd");
@@ -356,12 +446,12 @@ function systemProbe(): PresenceProbe {
       const video = videoAssertions(await assertions, darwinProcessInfo, options);
       return {
         camera: deviceState?.camera ?? null,
-        displaysAwake: online.filter((id) => !cg.CGDisplayIsAsleep(id)).length,
-        displaysOnline: online.length,
+        displaysAwake: input.displaysAwake,
+        displaysOnline: input.displaysOnline,
         elapsedMs: Math.round((performance.now() - started) * 10) / 10,
-        inputIdleSeconds,
-        keyIdleSeconds,
-        locked,
+        inputIdleSeconds: input.inputIdleSeconds,
+        keyIdleSeconds: input.keyIdleSeconds,
+        locked: input.locked,
         microphone: deviceState?.microphone ?? null,
         screenSharing,
         source: "system",
