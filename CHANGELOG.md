@@ -1,5 +1,17 @@
 # Changelog
 
+## local-efficiency 0.17.1 - 2026-12-02
+
+- Heavy compute forwarded to another Mac now gives way to that Mac's CI, as
+  it was meant to. It ran under `nice -n 10`, which macOS ignores for these
+  threads: on the receiving Mac, processes at nice 5, 10 and 15 all ran at
+  priority 31, the same as CI jobs and a CI virtual machine. It now runs with
+  its QoS clamped to utility (`taskpolicy -c utility`), at priority 20. It
+  still uses the performance cores when they are free: a one-thread loop took
+  2.3 to 2.7 s at utility against 2.0 to 2.4 s at default QoS, and 5 to 6 s
+  in the background band, which only has the efficiency cores. A receiving
+  host without `taskpolicy` keeps `nice -n 10`.
+
 ## local-efficiency 0.17.0 - 2026-12-02
 
 - The managed Claude and Codex guidance no longer sends pull requests to the

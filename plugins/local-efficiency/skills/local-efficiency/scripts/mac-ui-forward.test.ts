@@ -740,6 +740,24 @@ describe("heavy compute forwarding end to end (fake ssh)", () => {
     }
   }, 120_000);
 
+  remoteMac("runs forwarded compute below the receiving Mac's default priority, so its CI wins contention", () => {
+    const f = fixture();
+    try {
+      computeConfig(f);
+      // The priority column of `ps -M`: 31 at default QoS, even under `nice`;
+      // 20 with the QoS clamped to utility; 4 when the whole suite already
+      // runs in the background band. Only a suite running at default priority
+      // tells the clamp from `nice`: a child never rises above its parent.
+      const result = hostRun(f, f.local, ["--mode=heavy", "--label=priority", "--", "sh", "-c",
+        "ps -M -p $$ | awk 'NR > 1 { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+[A-Z]$/) { print \"priority=\" ($i + 0); exit } }'"]);
+      expect(result.status, result.stderr).toBe(0);
+      const priority = Number(/priority=(\d+)/u.exec(result.stdout)?.[1]);
+      expect(priority, result.stdout).toBeLessThanOrEqual(20);
+    } finally {
+      rmSync(f.root, { force: true, recursive: true });
+    }
+  }, 120_000);
+
   computeHost("resets the workspace to the commit plus patch on every run and keeps ignored build output", () => {
     const f = fixture();
     try {

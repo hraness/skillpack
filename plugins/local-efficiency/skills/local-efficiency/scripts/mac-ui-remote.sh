@@ -596,11 +596,16 @@ workdir="$tree/$prefix"
 [ -d "$workdir" ] || prepare_failed "working directory $prefix does not exist at $sha with the patch applied"
 if [ -f "$dir/cancel" ]; then cleanup_run; exit 143; fi
 
-# Compute runs at nice 10: CI runners and the host's own interactive work
-# win CPU contention, while the build still uses performance cores
-# (`taskpolicy -b` would confine it to efficiency cores and throttle I/O).
+# Compute runs with its QoS clamped to utility, so CI runners, a CI virtual
+# machine and the host's own interactive work win CPU contention, while the
+# build still uses performance cores when they are free. `nice` does not do
+# this on macOS: threads at nice 5, 10 and 15 keep priority 31, the same as
+# CI, while the utility clamp gives 20. `taskpolicy -b` would confine the
+# build to efficiency cores and throttle its I/O.
 priority=""
-[ "$sub" = compute ] && priority="nice -n 10 "
+if [ "$sub" = compute ]; then
+  if [ -x /usr/sbin/taskpolicy ]; then priority="/usr/sbin/taskpolicy -c utility "; else priority="nice -n 10 "; fi
+fi
 {
   printf '#!/bin/bash\n'
   printf 'cd %q || { printf 1 >%q; exit 1; }\n' "$workdir" "$dir/exit"
