@@ -1,5 +1,15 @@
 # Changelog
 
+## local-efficiency 0.15.0 - 2026-12-01
+
+- The managed Codex and Claude guidance now hands a pull request to the OH
+  Router (`oh-router pr watch <number> --then '<next step>'`) after queueing
+  auto-merge, so the agent can end its turn. The Router queues a prompt into the
+  session only when a check fails, the branch conflicts, nothing is merging it,
+  it closes, or it merges with a next step. `pr-wait` stays the fallback where
+  the Router has no `pr` command yet or cannot wake the session (a shell, a
+  headless Codex worker, or a Claude terminal from before Router 0.1.33).
+
 ## local-efficiency 0.14.0 - 2026-12-01
 
 - New `pr-wait` command: wait for a pull request to merge or fail and get one
