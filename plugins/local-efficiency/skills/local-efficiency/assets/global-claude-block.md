@@ -9,8 +9,8 @@
 ## Pull request delivery
 
 - When you open a pull request where the repository allows auto-merge, queue squash auto-merge in the same step: `gh pr merge --auto --squash --match-head-commit <pushed SHA> <number>`. GitHub merges it the moment its required checks pass. A pull request opened for the owner's review gets the `hold` label and no auto-merge.
-- Don't watch CI in the foreground or poll it with repeated commands. Start one `pr-wait <number>` with `run_in_background` (or the Monitor tool), then continue with work that doesn't need the merged commit, or end the turn; its exit wakes you.
-- Act on its line: `merged`, verify the commit on the base branch and continue; `failed`, read that job's log, fix the cause, push and start a new wait (auto-merge stays queued); `green`, queue auto-merge or merge; `conflict`, merge the base branch in and push.
+- Don't watch CI in the foreground or poll it with repeated commands. Hand the pull request to the OH Router: `oh-router pr watch <number> --then '<what to do once it merges>'`, then continue with work that doesn't need the merged commit, or end the turn. The Router types a `PR watch:` prompt into this session when a check fails, the branch conflicts with its base, the checks passed but nothing is merging it, it closes, or it merges with your next step. Each prompt says what to do, and the watch follows later pushes to the branch.
+- If that command fails or says its reports wake no session, start one `pr-wait <number>` with `run_in_background` (or the Monitor tool) instead; its exit wakes you. Act on its line: `merged`, verify the commit on the base branch and continue; `failed`, read that job's log, fix the cause, push and start a new wait (auto-merge stays queued); `green`, queue auto-merge or merge; `conflict`, merge the base branch in and push.
 
 ## Local scheduling
 

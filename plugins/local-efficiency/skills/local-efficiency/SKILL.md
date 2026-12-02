@@ -675,6 +675,19 @@ cover the rest. Queue squash auto-merge when the pull request opens, then run
 one `pr-wait` in the background and keep working. It only reads: it never
 merges, pushes, reruns or comments. Don't hold a host-run lease around it.
 
+Inside an OH session, hand the pull request to the Router first:
+`oh-router pr watch <number|url> --then '<next step>'` (Router 0.1.37 or
+later). The Router reads it once a minute and queues a `PR watch:` prompt into
+the session when a check fails, the branch conflicts, the checks passed but
+nothing is merging it, or it closes; when it merges, the prompt carries the
+`--then` step, and without one the merge only updates the session's row. The
+watch follows later pushes and ends at the merge, the close or its deadline
+(12 hours by default). The agent can end its turn, which matters most for Codex,
+which a background process cannot wake. Use `pr-wait` when the command is
+missing, fails, or says its reports wake no session: no `$OH_SESSION_ID`, an
+ended session, a shell, a headless Codex worker, or a Claude session whose
+terminal started before Router 0.1.33 and may never show a typed prompt.
+
 ## Complete-history CI
 
 A complete-history policy is not permission to fetch every live branch. Start
