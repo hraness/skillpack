@@ -42,9 +42,10 @@ preserving sandbox, provider, repository, and release gates.
   --lane=compute|browser|browser-auth|mac-native|mac-ui --label=LABEL
   [--max-hold=DURATION|none] [--full-cpu] [--local|--remote] [--artifacts=PATH ...] -- COMMAND ...` through
   reviewed host access. Keep the complete wrapper and child argv visible to
-  Codex. Use `ABSOLUTE-HOST-RUN --status [--json]` for a read-only live holder
-  and permit census without acquiring a lease, and `ABSOLUTE-HOST-RUN presence`
-  to see whether this Mac's owner is using it.
+  Codex. On a Router with command execution support, use `oh-router compute status --json`
+  to inspect the allocator's reservations and waiting commands. `host-run --status [--json]`
+  retains its wrapper census for existing callers. Use `host-run presence` to see whether
+  this Mac's owner is using it.
 - **Record or reuse deterministic focused validation:** use `validation-run`.
   Reuse is opt-in and is never valid for a required final integration,
   merge-queue, deployment, release, authenticated-browser, or network-sensitive
@@ -67,6 +68,10 @@ directory when invoked from a versioned plugin cache so cache pruning cannot
 leave dangling links. It verifies a minimal pinned Atet host-resource
 runtime in the user's local data directory; it never replaces a global Atet
 package or command.
+
+The `host-run` entry point checks the installed Router with `oh-router compute capabilities --json`.
+A compatible Router runs the command with its packaged runtime. Older installations use this skill's
+scheduler and the same permit pool. Callers that supply a custom Atet runtime keep using it.
 
 ## Preserve the invariants
 
