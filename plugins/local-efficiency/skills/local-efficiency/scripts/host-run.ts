@@ -2274,6 +2274,7 @@ function usage(): string {
 function installedComputeRouter(): string | null {
   const candidates = [
     join(homedir(), ".local", "bin", "oh-router"),
+    join(homedir(), "Applications", "Oh.app", "Contents", "Helpers", "oh-router"),
     "/Applications/Oh.app/Contents/Helpers/oh-router",
     "/opt/homebrew/bin/oh-router", "/usr/local/bin/oh-router", "/usr/bin/oh-router",
   ];
