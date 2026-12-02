@@ -71,7 +71,7 @@ package or command.
 
 The `host-run` entry point checks the installed Router with `oh-router compute capabilities --json`.
 A compatible Router runs the command with its packaged runtime. Older installations use this skill's
-scheduler and the same permit pool. Set `OH_ROUTER_BIN` to the absolute path of a custom Router CLI.
+scheduler and the same permit pool. Callers that supply a custom Atet runtime keep using it.
 
 ## Preserve the invariants
 

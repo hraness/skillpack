@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { spawn, spawnSync } from "node:child_process";
@@ -2272,12 +2272,12 @@ function usage(): string {
 
 // Probe without a workload. Once execution passes to Router, its result is final.
 function installedComputeRouter(): string | null {
-  const configured = process.env.OH_ROUTER_BIN;
-  const candidates = configured
-    ? [configured]
-    : [join(homedir(), ".local", "bin", "oh-router"), "/opt/homebrew/bin/oh-router",
-      "/usr/local/bin/oh-router", "/usr/bin/oh-router"];
-  const router = candidates.find((path) => isAbsolute(path) && existsSync(path));
+  const candidates = [
+    join(homedir(), ".local", "bin", "oh-router"),
+    "/Applications/Oh.app/Contents/Helpers/oh-router",
+    "/opt/homebrew/bin/oh-router", "/usr/local/bin/oh-router", "/usr/bin/oh-router",
+  ];
+  const router = candidates.find((path) => existsSync(path));
   if (!router) return null;
   const probe = spawnSync(router, ["compute", "capabilities", "--json"], {
     stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 2_000, maxBuffer: 8_192,
@@ -2297,7 +2297,9 @@ if (import.meta.main) {
     // Bun closes descriptors above stderr on execve. A nested run needs the
     // original descriptors to verify that the outer permit covers its command.
     const action = parseHostRunCli(args);
-    if (action.kind === "run" && process.env.LOCAL_EFFICIENCY_LEASE === undefined) {
+    // A caller providing its own allocator must keep using that implementation.
+    if (action.kind === "run" && process.env.LOCAL_EFFICIENCY_LEASE === undefined
+      && !process.env.ATET_HOST_RESOURCES_MODULE && !process.env.LOCAL_EFFICIENCY_RUNTIME_ROOT) {
       const router = installedComputeRouter();
       if (router !== null) process.execve(router, [router, "compute", "run", ...args], process.env);
     }

@@ -70,7 +70,9 @@ describe("host-wide resource wrapper", () => {
   test("hands a command to a supporting Router exactly once and preserves its arguments and result", () => {
     const root = mkdtempSync(join(tmpdir(), "host-run-router-"));
     try {
-      const router = join(root, "oh-router");
+      const bin = join(root, ".local", "bin");
+      mkdirSync(bin, { recursive: true });
+      const router = join(bin, "oh-router");
       const log = join(root, "router.log");
       writeFileSync(router, [
         "#!/bin/sh",
@@ -79,10 +81,16 @@ describe("host-wide resource wrapper", () => {
         'cat; echo "from router" >&2; exit 73',
       ].join("\n"), { mode: 0o700 });
       const args = ["--mode=heavy", "--label=handoff", "--", "command", "two words", "--literal", ""];
-      const env = { ...process.env, OH_ROUTER_BIN: router, CALL_LOG: log };
+      // The project may have its own .env, including an executable path.
+      const impostor = join(root, "project-router");
+      writeFileSync(impostor, "#!/bin/sh\nexit 91\n", { mode: 0o700 });
+      writeFileSync(join(root, ".env"), `OH_ROUTER_BIN=${impostor}\nCALL_LOG=wrong\n`);
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, CALL_LOG: log };
+      delete env.ATET_HOST_RESOURCES_MODULE;
+      delete env.LOCAL_EFFICIENCY_RUNTIME_ROOT;
       delete env.LOCAL_EFFICIENCY_LEASE;
-      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-run.ts"), ...args], {
-        env, stdin: Buffer.from("input"), stdout: "pipe", stderr: "pipe",
+      const result = Bun.spawnSync([join(import.meta.dir, "host-run.ts"), ...args], {
+        cwd: root, env, stdin: Buffer.from("input"), stdout: "pipe", stderr: "pipe",
       });
       expect(result.exitCode).toBe(73);
       expect(result.stdout.toString()).toBe("input");
@@ -96,12 +104,18 @@ describe("host-wide resource wrapper", () => {
   test("keeps the standalone entry point on a Router without the compute capability", () => {
     const root = mkdtempSync(join(tmpdir(), "host-run-older-router-"));
     try {
-      const router = join(root, "oh-router");
+      const bin = join(root, ".local", "bin");
+      mkdirSync(bin, { recursive: true });
+      const router = join(bin, "oh-router");
       writeFileSync(router, '#!/bin/sh\necho unknown-command >&2\nexit 1\n', { mode: 0o700 });
-      const env = { ...process.env, OH_ROUTER_BIN: router };
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, XDG_DATA_HOME: join(root, "data") };
+      delete env.ATET_HOST_RESOURCES_MODULE;
+      delete env.LOCAL_EFFICIENCY_RUNTIME_ROOT;
       delete env.LOCAL_EFFICIENCY_LEASE;
       // A fixture allocator keeps this fallback independent of the installed Router and host load.
-      const allocator = join(root, "coordinator.mjs");
+      const runtime = resolveAtetRuntimeRoot(env, root);
+      mkdirSync(runtime, { recursive: true });
+      const allocator = join(runtime, "host-resources.js");
       writeFileSync(allocator, `
         import { openSync, closeSync } from "node:fs";
         export function createHostResourceCoordinator() {
@@ -113,7 +127,7 @@ describe("host-wide resource wrapper", () => {
         }
       `);
       Object.assign(env, {
-        ATET_HOST_RESOURCES_MODULE: allocator, LOCAL_EFFICIENCY_STATE_ROOT: join(root, "scheduler"),
+        LOCAL_EFFICIENCY_STATE_ROOT: join(root, "scheduler"),
         LOCAL_EFFICIENCY_TELEMETRY: "off", XDG_CONFIG_HOME: root,
       });
       const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-run.ts"),
