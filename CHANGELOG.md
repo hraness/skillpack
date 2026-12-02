@@ -3,14 +3,21 @@
 ## local-efficiency 0.17.1 - 2026-12-02
 
 - Heavy compute forwarded to another Mac now gives way to that Mac's CI, as
-  it was meant to. It ran under `nice -n 10`, which macOS ignores for these
-  threads: on the receiving Mac, processes at nice 5, 10 and 15 all ran at
-  priority 31, the same as CI jobs and a CI virtual machine. It now runs with
-  its QoS clamped to utility (`taskpolicy -c utility`), at priority 20. It
-  still uses the performance cores when they are free: a one-thread loop took
-  2.3 to 2.7 s at utility against 2.0 to 2.4 s at default QoS, and 5 to 6 s
-  in the background band, which only has the efficiency cores. A receiving
-  host without `taskpolicy` keeps `nice -n 10`.
+  it was meant to. It ran under `nice -n 10`, which macOS ignores here: on the
+  receiving Mac, processes at nice 5, 10, and 15 all ran at priority 31, the
+  same as CI jobs and a CI virtual machine. It now runs with its quality of
+  service (QoS, the class macOS schedules a thread by) clamped to utility
+  (`taskpolicy -c utility`), at priority 20. A receiving Mac without
+  `taskpolicy` keeps `nice -n 10`.
+- On an M4 Max at a load average of 120 to 196, a one-thread loop took 1.1
+  to 1.9 s at default QoS, 1.2 to 1.7 s at nice 10, 5.8 to 19 s at utility,
+  and 11 to 12 s in the background band, which has only the efficiency cores.
+  Utility has costs: 50 ms sleeps ended about 70 ms late, against about 4 ms
+  at default QoS, and disk I/O waits while default-QoS I/O is busy, so a
+  forwarded test suite with tight time limits can run slower.
+- The remote half now rejects every uppercase commit name. In a UTF-8 locale,
+  bash 3.2's `[a-f]` also matched A to E, so an uppercase name with no F in
+  it passed the check.
 
 ## local-efficiency 0.17.0 - 2026-12-02
 

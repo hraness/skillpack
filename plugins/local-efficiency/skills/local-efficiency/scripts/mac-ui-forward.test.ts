@@ -744,15 +744,18 @@ describe("heavy compute forwarding end to end (fake ssh)", () => {
     const f = fixture();
     try {
       computeConfig(f);
-      // The priority column of `ps -M`: 31 at default QoS, even under `nice`;
-      // 20 with the QoS clamped to utility; 4 when the whole suite already
-      // runs in the background band. Only a suite running at default priority
-      // tells the clamp from `nice`: a child never rises above its parent.
+      // `ps -o pri`: 31 at default QoS, even under `nice`; 20 with the QoS
+      // clamped to utility; 4 in the background band. A child never rises
+      // above its parent, so only a suite running above utility tells the
+      // clamp from `nice`; at or below it, forwarding is all the run can show.
       const result = hostRun(f, f.local, ["--mode=heavy", "--label=priority", "--", "sh", "-c",
-        "ps -M -p $$ | awk 'NR > 1 { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+[A-Z]$/) { print \"priority=\" ($i + 0); exit } }'"]);
+        "echo \"priority=$(ps -o pri= -p $$)\""]);
       expect(result.status, result.stderr).toBe(0);
-      const priority = Number(/priority=(\d+)/u.exec(result.stdout)?.[1]);
-      expect(priority, result.stdout).toBeLessThanOrEqual(20);
+      expect(result.stderr).toContain("forwarding heavy compute priority to fakehost");
+      const priority = Number(/priority=\s*(\d+)/u.exec(result.stdout)?.[1]);
+      expect(priority, result.stdout).toBeGreaterThan(0);
+      const inherited = Number(Bun.spawnSync(["sh", "-c", "ps -o pri= -p $$"]).stdout.toString());
+      if (inherited > 20) expect(priority, result.stdout).toBeLessThanOrEqual(20);
     } finally {
       rmSync(f.root, { force: true, recursive: true });
     }

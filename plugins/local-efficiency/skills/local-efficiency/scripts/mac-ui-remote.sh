@@ -80,8 +80,10 @@ valid_count() {
 }
 
 # A full object name: 40 hex digits (SHA-1) or 64 (SHA-256), never a prefix.
+# The digits are listed: in a UTF-8 locale, bash 3.2's `[a-f]` also matches
+# the uppercase letters A to E.
 is_object_id() {
-  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
   [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
 }
 
@@ -596,12 +598,16 @@ workdir="$tree/$prefix"
 [ -d "$workdir" ] || prepare_failed "working directory $prefix does not exist at $sha with the patch applied"
 if [ -f "$dir/cancel" ]; then cleanup_run; exit 143; fi
 
-# Compute runs with its QoS clamped to utility, so CI runners, a CI virtual
-# machine and the host's own interactive work win CPU contention, while the
-# build still uses performance cores when they are free. `nice` does not do
-# this on macOS: threads at nice 5, 10 and 15 keep priority 31, the same as
-# CI, while the utility clamp gives 20. `taskpolicy -b` would confine the
-# build to efficiency cores and throttle its I/O.
+# Compute runs with its QoS clamped to utility (priority 20), so the host's
+# CI runners, a CI virtual machine and its own interactive work (priority 31
+# and up) win CPU contention, while the build still uses performance cores
+# when they are free. `nice` does not do this on macOS: threads at nice 5, 10
+# and 15 keep priority 31. The clamp has costs. The kernel may fire the run's
+# timers up to about 75 ms late (a 50 ms sleep ended about 70 ms late, against
+# about 4 ms at default QoS), its disk I/O waits while default-QoS I/O is busy,
+# and every process the run starts inherits it, daemons included. Work handed
+# to a launchd service runs at that service's own priority. `taskpolicy -b`
+# would also confine the build to efficiency cores.
 priority=""
 if [ "$sub" = compute ]; then
   if [ -x /usr/sbin/taskpolicy ]; then priority="/usr/sbin/taskpolicy -c utility "; else priority="nice -n 10 "; fi

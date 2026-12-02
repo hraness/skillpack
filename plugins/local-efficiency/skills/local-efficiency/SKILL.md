@@ -356,10 +356,16 @@ move.
   `host-run --lane=compute` with the same mode, label and max hold (an hour
   when the run names none), and holds
   its CI machine lock shared when one is configured. It runs as a background
-  child of the ssh session, not in the GUI session, at `nice` 10, so the
-  remote's own work and CI come first. Background QoS (`taskpolicy -b`) is not
-  used because it confines the build to efficiency cores and throttles its
-  disk I/O.
+  child of the ssh session, not in the GUI session, with its QoS clamped to
+  utility (`taskpolicy -c utility`, priority 20), so the remote's CI, a CI
+  virtual machine and its own interactive work (priority 31 and up) come
+  first. `nice` would not do this: on macOS, threads at nice 10 keep priority
+  31. The clamp also lets the kernel fire the run's timers up to about 75 ms
+  late, makes its disk I/O wait while default-QoS I/O is busy, and applies to
+  every process the run starts, so a forwarded test suite with tight time
+  limits can run slower than it does locally at default QoS. Background QoS
+  (`taskpolicy -b`) is not used because it also confines the build to
+  efficiency cores. A remote without `taskpolicy` runs it at `nice` 10.
 - **Environment.** Only build settings travel: `CARGO_*`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `RUST_BACKTRACE`, `RUST_LOG`, `RUST_TEST_THREADS`,
   `RUST_MIN_STACK`, `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `HRA_JOBS`,
