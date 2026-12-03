@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireMachineLock, MachineLockTimeoutError, withAquaAdmission } from "./machine-lock";
+import { QueueWaitDurations } from "./telemetry";
 
 // A separate CI process either reserves the real Aqua file or keeps an older
 // ticket locked while the desktop becomes available. No display is involved.
@@ -18,6 +19,26 @@ fd = os.open(sys.argv[1], os.O_RDWR)
 try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError: sys.exit(1)
 `;
+
+test("local queue timing accumulates permit waits and excludes CI between attempts", () => {
+  for (const cancelledDuringCapability of [false, true]) {
+    const timing = new QueueWaitDurations();
+    timing.mark("capability", 20);
+    timing.mark("cpu", 30);
+    timing.mark(null, 45); // Lost the desktop at admission. A local slot and CPU were released.
+    timing.mark("capability", 400);
+    if (cancelledDuringCapability) {
+      timing.mark(null, 410);
+      expect(timing.capabilityMilliseconds).toBe(20);
+      expect(timing.cpuMilliseconds).toBe(15);
+    } else {
+      timing.mark("cpu", 410);
+      timing.mark(null, 430);
+      expect(timing.capabilityMilliseconds).toBe(20);
+      expect(timing.cpuMilliseconds).toBe(35);
+    }
+  }
+});
 
 test("desktop commands join the CI Aqua queue before reserving the machine", async () => {
   const root = mkdtempSync(join(tmpdir(), "oh-ci-aqua-"));

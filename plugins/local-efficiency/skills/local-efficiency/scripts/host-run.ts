@@ -79,6 +79,7 @@ import {
 import {
   type ThroughputOutcome,
   appendQueueTiming,
+  QueueWaitDurations,
   appendThroughputEvent,
   commandDigest,
   newThroughputEvent,
@@ -1705,8 +1706,7 @@ async function runLeasedCommand(
   const holderRoot = resolveHolderRoot(stateRoot);
   const waitingRoot = resolveWholeMachineWaitRoot(stateRoot);
   const queuedAtMonotonic = performance.now();
-  let capabilityRequestedMs: number | null = null;
-  let cpuRequestedMs: number | null = null;
+  const queueWaits = new QueueWaitDurations();
   const queuedMilliseconds = (at: number): number => Math.max(0, Math.round(at - queuedAtMonotonic));
   const queuedAt = new Date();
   console.error(
@@ -1740,6 +1740,7 @@ async function runLeasedCommand(
     const finishedAt = new Date();
     try {
       const queueMilliseconds = queuedMilliseconds(execution.runStartedAt ?? performance.now());
+      queueWaits.mark(null, queueMilliseconds);
       const event = newThroughputEvent({
         admittedAt: execution.admittedAt?.toISOString() ?? null,
         capacity,
@@ -1764,8 +1765,8 @@ async function runLeasedCommand(
       appendQueueTiming(telemetryRoot, {
         runId: event.runId,
         finishedAt: event.finishedAt,
-        capabilityMilliseconds: capabilityRequestedMs === null ? 0 : (cpuRequestedMs ?? queueMilliseconds) - capabilityRequestedMs,
-        cpuMilliseconds: cpuRequestedMs === null ? 0 : queueMilliseconds - cpuRequestedMs,
+        capabilityMilliseconds: queueWaits.capabilityMilliseconds,
+        cpuMilliseconds: queueWaits.cpuMilliseconds,
         placement: environment.LOCAL_EFFICIENCY_FORWARDED === "1" ? "forwarded" : options.local ? "pinned" : "local",
       }, finishedAt);
     } catch {
@@ -1860,6 +1861,7 @@ async function runLeasedCommand(
     };
     let claimDesktop: (() => Promise<void>) | undefined;
     const launch = async (descriptors: readonly number[], lendingReason: string | null): Promise<number> => {
+          queueWaits.mark(null, queuedMilliseconds(performance.now()));
           if (claimDesktop) await claimDesktop();
           if (beforeStart && !await beforeStart()) {
             record("canceled", null);
@@ -1939,7 +1941,7 @@ async function runLeasedCommand(
       }
     };
     const runWithCpu = async (outerDescriptors: readonly number[]): Promise<number> => {
-      cpuRequestedMs = queuedMilliseconds(performance.now());
+      queueWaits.mark("cpu", queuedMilliseconds(performance.now()));
       if (lending === null || options.mode === "exclusive" || permitCount >= capacity) {
         if (permitCount >= capacity) {
           // No loan starts while this run waits, so later runs cannot overtake it by borrowing.
@@ -2048,7 +2050,7 @@ async function runLeasedCommand(
     };
     if (capabilityCoordinator === null) return await runWithCpu([]);
     const runWithCapability = () => {
-      capabilityRequestedMs = queuedMilliseconds(performance.now());
+      queueWaits.mark("capability", queuedMilliseconds(performance.now()));
       return capabilityCoordinator.withLease(
         [{ resource: options.lane, amount: capabilityClaimAmount(options.lane, options.mode) }],
         (lease) => runWithCpu([lease.inheritedFileDescriptor]),
