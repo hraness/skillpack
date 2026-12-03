@@ -22,7 +22,7 @@ Bootstrap links these into the configured Bun `bin` directory:
 | `validation-run` | Bounded validation wrapper with receipts |
 | `workspace-audit` | Read-only inventory of repositories and checkouts |
 | `session-audit` | Agent session and approval-surface inventory |
-| `throughput-report` | Local throughput telemetry summary |
+| `throughput-report` | Local throughput telemetry, with measured capability-slot and CPU wait by lane and mode |
 | `ci-ref-audit` | Complete-history CI ref isolation and drift audit |
 | `repo-adoption` | Preview or apply repository guidance adoption |
 | `local-efficiency` | Doctor: verify baseline, commands, and managed blocks |

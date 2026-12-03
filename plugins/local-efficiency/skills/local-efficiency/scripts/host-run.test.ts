@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readQueueTimings, readThroughputEvents } from "./telemetry";
 
 import {
   capabilityPlatformSupported,
@@ -524,6 +525,10 @@ describe("host-wide resource wrapper", () => {
         outcome: "canceled",
         runMilliseconds: null,
       });
+      const [timing] = readQueueTimings(telemetryRoot, { days: 1, limit: 1 });
+      expect(timing?.runId).toBe(JSON.parse(lines[0]!).runId);
+      expect(timing?.capabilityMilliseconds).toBe(0);
+      expect(timing?.cpuMilliseconds).toBeGreaterThan(0);
     } finally {
       rmSync(root, { force: true, recursive: true });
     }
@@ -542,6 +547,7 @@ describe("host-wide resource wrapper", () => {
           return {
             async withLease(_claims, callback) {
               appendFileSync(log, id + ":start\\n");
+              await Bun.sleep(id === "capability" ? 60 : 95);
               const descriptor = openSync("/dev/null", "r");
               try {
                 return await callback({ inheritedFileDescriptor: descriptor });
@@ -572,7 +578,6 @@ describe("host-wide resource wrapper", () => {
           ...environment,
           ATET_HOST_RESOURCES_MODULE: modulePath,
           LOCAL_EFFICIENCY_STATE_ROOT: join(root, "state", "host-resources-v1"),
-          LOCAL_EFFICIENCY_TELEMETRY: "off",
         },
         stderr: "pipe",
         stdout: "pipe",
@@ -584,6 +589,13 @@ describe("host-wide resource wrapper", () => {
         "cpu:end",
         "capability:end",
       ]);
+      const telemetry = join(root, "state", "telemetry-v1");
+      const [timing] = readQueueTimings(telemetry, { days: 1, limit: 1 });
+      const [event] = readThroughputEvents(telemetry, { days: 1, limit: 1 });
+      expect(timing?.runId).toBe(event?.runId);
+      expect(timing!.capabilityMilliseconds).toBeGreaterThanOrEqual(55);
+      expect(timing!.cpuMilliseconds).toBeGreaterThanOrEqual(90);
+      expect(timing!.capabilityMilliseconds + timing!.cpuMilliseconds).toBeLessThanOrEqual(event!.queueMilliseconds);
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

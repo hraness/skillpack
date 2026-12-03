@@ -76,6 +76,7 @@ import {
 } from "./shared";
 import {
   type ThroughputOutcome,
+  appendQueueTiming,
   appendThroughputEvent,
   commandDigest,
   newThroughputEvent,
@@ -1689,6 +1690,9 @@ async function runLeasedCommand(
   const holderRoot = resolveHolderRoot(stateRoot);
   const waitingRoot = resolveWholeMachineWaitRoot(stateRoot);
   const queuedAtMonotonic = performance.now();
+  let capabilityRequestedMs: number | null = null;
+  let cpuRequestedMs: number | null = null;
+  const queuedMilliseconds = (at: number): number => Math.max(0, Math.round(at - queuedAtMonotonic));
   const queuedAt = new Date();
   console.error(
     `[host-run] waiting for ${options.mode} ${options.lane} ${options.label}`
@@ -1720,7 +1724,8 @@ async function runLeasedCommand(
     if (environment.LOCAL_EFFICIENCY_TELEMETRY === "off") return;
     const finishedAt = new Date();
     try {
-      appendThroughputEvent(telemetryRoot, newThroughputEvent({
+      const queueMilliseconds = queuedMilliseconds(execution.runStartedAt ?? performance.now());
+      const event = newThroughputEvent({
         admittedAt: execution.admittedAt?.toISOString() ?? null,
         capacity,
         capability: options.lane,
@@ -1733,15 +1738,21 @@ async function runLeasedCommand(
         permits: permitCount,
         ...(execution.pool === "overflow" ? { pool: "overflow" as const } : {}),
         program: commandProgramLabel(options.command[0] ?? "command"),
-        queueMilliseconds: Math.max(0, Math.round(
-          (execution.runStartedAt ?? performance.now()) - queuedAtMonotonic,
-        )),
+        queueMilliseconds,
         queuedAt: queuedAt.toISOString(),
         runMilliseconds: execution.runStartedAt === null
           ? null
           : Math.max(0, Math.round(performance.now() - execution.runStartedAt)),
         scopeDigest: scope,
-      }));
+      });
+      appendThroughputEvent(telemetryRoot, event, finishedAt);
+      appendQueueTiming(telemetryRoot, {
+        runId: event.runId,
+        finishedAt: event.finishedAt,
+        capabilityMilliseconds: capabilityRequestedMs === null ? 0 : (cpuRequestedMs ?? queueMilliseconds) - capabilityRequestedMs,
+        cpuMilliseconds: cpuRequestedMs === null ? 0 : queueMilliseconds - cpuRequestedMs,
+        placement: environment.LOCAL_EFFICIENCY_FORWARDED === "1" ? "forwarded" : options.local ? "pinned" : "local",
+      }, finishedAt);
     } catch {
       console.error("[host-run] throughput telemetry unavailable");
     }
@@ -1905,6 +1916,7 @@ async function runLeasedCommand(
       }
     };
     const runWithCpu = async (outerDescriptors: readonly number[]): Promise<number> => {
+      cpuRequestedMs = queuedMilliseconds(performance.now());
       if (lending === null || options.mode === "exclusive" || permitCount >= capacity) {
         if (permitCount >= capacity) {
           // No loan starts while this run waits, so later runs cannot overtake it by borrowing.
@@ -2012,6 +2024,7 @@ async function runLeasedCommand(
       return result.value;
     };
     if (capabilityCoordinator === null) return await runWithCpu([]);
+    capabilityRequestedMs = queuedMilliseconds(performance.now());
     return await capabilityCoordinator.withLease(
       [{ resource: options.lane, amount: capabilityClaimAmount(options.lane, options.mode) }],
       (lease) => runWithCpu([lease.inheritedFileDescriptor]),

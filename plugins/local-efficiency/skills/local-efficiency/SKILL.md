@@ -36,6 +36,12 @@ preserving sandbox, provider, repository, and release gates.
 - **Measure local throughput:** run `throughput-report` for the bounded,
   privacy-safe scheduler history. Treat repeat command digests and silent tasks
   as review heuristics, never as proof of waste or abandonment.
+  The ADMISSION rows show the number of attempts with measurements and their
+  cumulative time acquiring capability slots and CPU permits. CPU admission
+  includes draining borrowed permits for whole-machine runs. The JSON also gives
+  percentiles and counts of local, explicitly pinned and received placements.
+  These durations start when the local scheduler requests each resource.
+  Records from older schedulers contribute to total queue time only.
 - **Run heavyweight local work:** resolve `host-run` to its installed
   absolute path and use `ABSOLUTE-HOST-RUN
   --mode=shared|heavy|exclusive

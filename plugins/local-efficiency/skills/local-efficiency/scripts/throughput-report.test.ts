@@ -93,4 +93,22 @@ describe("throughput report", () => {
       scopeDigest: "b".repeat(64),
     }]);
   });
+
+  test("reports measured admission phases alongside historical attempts with unknown timing", () => {
+    const first = event();
+    const canceled = event({runId: "00000000-0000-4000-8000-000000000001", outcome: "canceled", admittedAt: null, runMilliseconds: null});
+    const legacy = event({runId: "00000000-0000-4000-8000-000000000002"});
+    const timings = [
+      {runId: first.runId, finishedAt: first.finishedAt, capabilityMilliseconds: 180, cpuMilliseconds: 815, placement: "forwarded"},
+      {runId: canceled.runId, finishedAt: canceled.finishedAt, capabilityMilliseconds: 996, cpuMilliseconds: 0, placement: "local"},
+    ] as const;
+    const row = buildThroughputReport([first, canceled, legacy], 1, new Date(), timings).breakdown[0];
+    expect(row?.admission).toMatchObject({
+      measured: 2,
+      capabilityMilliseconds: { count: 2, total: 1176 },
+      cpuMilliseconds: { count: 2, total: 815 },
+      placements: { local: 1, pinned: 0, forwarded: 1 },
+    });
+    expect(row?.queueMilliseconds.count).toBe(3);
+  });
 });

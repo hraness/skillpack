@@ -46,6 +46,32 @@ export type ThroughputEvent = {
   readonly version: 1;
 };
 
+/** Stored separately so existing readers retain their strict v1 event schema. */
+export type QueueTiming = {
+  readonly runId: string;
+  readonly finishedAt: string;
+  readonly capabilityMilliseconds: number;
+  readonly cpuMilliseconds: number;
+  readonly placement: "local" | "pinned" | "forwarded";
+};
+
+function queueTimingRoot(telemetryRoot: string): string {
+  return join(resolve(telemetryRoot, ".."), "queue-timing-v1");
+}
+
+function validateQueueTiming(value: unknown): QueueTiming {
+  if (typeof value !== "object" || value === null) throw new Error("invalid queue timing");
+  const row = value as Record<string, unknown>;
+  if (Object.keys(row).length !== 5
+    || typeof row.runId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(row.runId)
+    || typeof row.finishedAt !== "string" || !Number.isFinite(Date.parse(row.finishedAt))
+    || !Number.isSafeInteger(row.capabilityMilliseconds) || Number(row.capabilityMilliseconds) < 0
+    || !Number.isSafeInteger(row.cpuMilliseconds) || Number(row.cpuMilliseconds) < 0
+    || (row.placement !== "local" && row.placement !== "pinned" && row.placement !== "forwarded")
+  ) throw new Error("invalid queue timing fields");
+  return value as QueueTiming;
+}
+
 export const telemetryDailyMaximumBytes = 4 * 1024 * 1024;
 export const telemetryMaximumRecordBytes = 2 * 1024;
 export const telemetryRetentionDays = 14;
@@ -242,6 +268,14 @@ export function appendThroughputEvent(
   now = new Date(),
 ): void {
   validateThroughputEvent(event);
+  appendDailyRecord(root, event, now);
+}
+
+export function appendQueueTiming(root: string, timing: QueueTiming, now = new Date()): void {
+  appendDailyRecord(queueTimingRoot(root), validateQueueTiming(timing), now);
+}
+
+function appendDailyRecord(root: string, event: ThroughputEvent | QueueTiming, now: Date): void {
   requirePrivateDirectory(root);
   retainRecentTelemetry(root, now);
   const encoded = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
@@ -264,10 +298,21 @@ export function appendThroughputEvent(
   }
 }
 
-export function readThroughputEvents(
+type ReadOptions = { readonly days: number; readonly limit: number; readonly now?: Date };
+
+export function readThroughputEvents(root: string, options: ReadOptions): ThroughputEvent[] {
+  return readDailyRecords(root, options, validateThroughputEvent);
+}
+
+export function readQueueTimings(root: string, options: ReadOptions): QueueTiming[] {
+  return readDailyRecords(queueTimingRoot(root), options, validateQueueTiming);
+}
+
+function readDailyRecords<T extends { readonly finishedAt: string }>(
   root: string,
-  options: { readonly days: number; readonly limit: number; readonly now?: Date },
-): ThroughputEvent[] {
+  options: ReadOptions,
+  validate: (value: unknown) => T,
+): T[] {
   const now = options.now ?? new Date();
   const cutoff = now.getTime() - options.days * 24 * 60 * 60_000;
   const entries = (() => {
@@ -283,7 +328,7 @@ export function readThroughputEvents(
   if (entries.length > telemetryDirectoryMaximumEntries) {
     throw new Error("throughput telemetry directory entry bound exceeded");
   }
-  const events: ThroughputEvent[] = [];
+  const events: T[] = [];
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (eventName.exec(entry.name) === null || !entry.isFile()) continue;
     const path = join(root, entry.name);
@@ -298,7 +343,7 @@ export function readThroughputEvents(
       if (Buffer.byteLength(line, "utf8") + 1 > telemetryMaximumRecordBytes) {
         throw new Error("throughput telemetry line bound exceeded");
       }
-      const event = validateThroughputEvent(JSON.parse(line) as unknown);
+      const event = validate(JSON.parse(line) as unknown);
       if (Date.parse(event.finishedAt) >= cutoff) events.push(event);
       if (events.length > options.limit) {
         throw new Error("throughput telemetry result limit exceeded");
