@@ -1,5 +1,9 @@
 # Changelog
 
+## local-efficiency 0.19.2 - 2026-12-03
+
+- Canceling a UI test while the fallback scheduler checks desktop availability now stops it on both Macs. The scheduler releases the desktop for the next command.
+
 ## local-efficiency 0.19.1 - 2026-12-03
 
 - On a Mac configured to share its machine lock with CI, fallback `mac-ui` jobs join the same desktop queue as native and simulator tests. Headless compute continues to take the shared machine lock.
