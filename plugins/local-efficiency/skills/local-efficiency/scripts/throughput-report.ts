@@ -4,8 +4,10 @@ import { isAbsolute, resolve } from "node:path";
 
 import { resolveHostResourceStateRoot } from "./host-run";
 import {
+  readQueueTimings,
   readThroughputEvents,
   throughputTelemetryRoot,
+  type QueueTiming,
   type ThroughputEvent,
 } from "./telemetry";
 
@@ -30,6 +32,12 @@ type Breakdown = {
   readonly failures: number;
   readonly mode: ThroughputEvent["mode"];
   readonly queueMilliseconds: DurationSummary;
+  readonly admission: {
+    readonly measured: number;
+    readonly capabilityMilliseconds: DurationSummary;
+    readonly cpuMilliseconds: DurationSummary;
+    readonly placements: Readonly<Record<QueueTiming["placement"], number>>;
+  };
   readonly runMilliseconds: DurationSummary;
 };
 
@@ -126,7 +134,9 @@ export function buildThroughputReport(
   events: readonly ThroughputEvent[],
   days: number,
   now = new Date(),
+  timings: readonly QueueTiming[] = [],
 ): ThroughputReport {
+  const timingByRun = new Map(timings.map((timing) => [timing.runId, timing]));
   const outcomes: Record<ThroughputEvent["outcome"], number> = {
     canceled: 0,
     fail: 0,
@@ -147,7 +157,22 @@ export function buildThroughputReport(
   const breakdown = [...buckets.values()].map((bucket): Breakdown => {
     const first = bucket[0];
     if (first === undefined) throw new Error("empty throughput bucket");
+    const measured: QueueTiming[] = [];
+    const placements = { local: 0, pinned: 0, forwarded: 0 };
+    for (const event of bucket) {
+      const timing = timingByRun.get(event.runId);
+      if (!timing || timing.finishedAt !== event.finishedAt
+        || timing.capabilityMilliseconds + timing.cpuMilliseconds > event.queueMilliseconds) continue;
+      measured.push(timing);
+      placements[timing.placement]++;
+    }
     return {
+      admission: {
+        measured: measured.length,
+        capabilityMilliseconds: summarizeDurations(measured.map((timing) => timing.capabilityMilliseconds)),
+        cpuMilliseconds: summarizeDurations(measured.map((timing) => timing.cpuMilliseconds)),
+        placements,
+      },
       capability: first.capability,
       count: bucket.length,
       failures: bucket.filter((event) => event.outcome !== "pass").length,
@@ -217,6 +242,13 @@ export function printThroughputReport(report: ThroughputReport, json: boolean): 
       + `\tfailures=${row.failures}\tqueue-p95=${seconds(row.queueMilliseconds.p95)}`
       + `\trun-p95=${seconds(row.runMilliseconds.p95)}`,
     );
+    if (row.admission.measured > 0) {
+      console.log(
+        `ADMISSION\t${row.capability}\t${row.mode}\tmeasured=${row.admission.measured}/${row.count}`
+        + `\tcapability-total=${seconds(row.admission.capabilityMilliseconds.total)}`
+        + `\tcpu-total=${seconds(row.admission.cpuMilliseconds.total)}`,
+      );
+    }
   }
   for (const repeated of report.repeatedCommands.slice(0, 20)) {
     console.log(
@@ -232,11 +264,11 @@ export function printThroughputReport(report: ThroughputReport, json: boolean): 
 if (import.meta.main) {
   try {
     const options = parseThroughputArguments(process.argv.slice(2));
-    const events = readThroughputEvents(throughputTelemetryRoot(options.stateRoot), {
-      days: options.days,
-      limit: options.limit,
-    });
-    printThroughputReport(buildThroughputReport(events, options.days), options.json);
+    const root = throughputTelemetryRoot(options.stateRoot);
+    const now = new Date();
+    const window = { days: options.days, limit: options.limit, now };
+    const events = readThroughputEvents(root, window);
+    printThroughputReport(buildThroughputReport(events, options.days, now, readQueueTimings(root, window)), options.json);
   } catch (error: unknown) {
     console.error(`[throughput-report] ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

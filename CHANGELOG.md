@@ -1,5 +1,9 @@
 # Changelog
 
+## local-efficiency 0.19.0 - 2026-12-03
+
+- The throughput report breaks each lane's measured queue time into time waiting for its capability slot and time waiting for CPU admission. Its JSON includes the number of measured attempts and whether they ran locally, were pinned here or arrived from another host. Older attempts still count toward the overall queue time.
+
 ## local-efficiency 0.18.0 - 2026-12-02
 
 - The installed `host-run` command uses OH Router when it advertises support for command execution. Both versions use the same machine permits. Older installations continue to run the bundled scheduler.
