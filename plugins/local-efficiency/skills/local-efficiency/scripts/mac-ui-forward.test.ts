@@ -1276,6 +1276,31 @@ describe("presence-aware placement (fixture presence, fake ssh)", () => {
     }
   }, 180_000);
 
+  remoteMac("a local UI command forwards before launch when its owner returns during admission", async () => {
+    const f = fixture();
+    const lock = join(f.root, "machine.lock");
+    const config = join(f.root, "machine.json");
+    writeFileSync(config, JSON.stringify({ macUi: { path: lock } }));
+    const peer = spawn("python3", ["-I", "-c",
+      'import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); print("held",flush=True); sys.stdin.read()',
+      lock + ".aqua"], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      await new Promise<void>((resolve) => peer.stdout.once("data", () => resolve()));
+      const env = { ...presenceConfig(f, {}), LOCAL_EFFICIENCY_MACHINE_LOCK_CONFIG: config };
+      const run = startHostRun(f, ["--lane=mac-ui", "--label=queued-ui", "--", ...where], env);
+      await waitFor(() => run.stderr().includes("waiting for the") && run.stderr().includes("CI machine lock"));
+      setFacts(f, typing);
+      peer.stdin.end();
+      expect(await run.code, run.stderr()).toBe(0);
+      expect(run.stdout()).not.toContain("forwarded=0");
+      expect(run.stdout()).toContain("forwarded=1");
+      expect(run.stderr()).toContain("before launch; forwarding queued-ui");
+    } finally {
+      peer.stdin.end();
+      rmSync(f.root, { force: true, recursive: true });
+    }
+  }, 120_000);
+
   remoteMac("a UI run here stops when the owner starts typing and reruns on the other Mac", async () => {
     const f = fixture();
     try {

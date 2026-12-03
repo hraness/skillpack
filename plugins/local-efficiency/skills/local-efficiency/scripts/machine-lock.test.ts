@@ -269,7 +269,7 @@ describe("host-run --lane=mac-ui with a machine lock", () => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(result.stdout.toString()).toContain("probe=1");
       expect(result.stdout.toString()).toContain("child-has-lock=1");
-      expect(result.stderr.toString()).toContain("holding the shared CI machine lock");
+      expect(result.stderr.toString()).toContain("holding the Aqua and shared CI machine lock");
       expect(lockHeld(f.scripts, f.config.path)).toBe(false);
     } finally {
       rmSync(f.root, { force: true, recursive: true });
