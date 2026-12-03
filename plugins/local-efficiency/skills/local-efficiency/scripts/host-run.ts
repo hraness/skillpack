@@ -1586,7 +1586,7 @@ async function placeMacUiRun(
     if (placement.here) {
       console.error(`[host-run] placing ${options.label} on ${thisHostName()}: ${placement.reason}`);
       const state: HandoffState = { seen: new Map(), stoppedFor: null };
-      let declinedBeforeStart = false;
+      let declinedReason: string | null = null;
       const exitCode = await runHere(
         options,
         environment,
@@ -1595,12 +1595,14 @@ async function placeMacUiRun(
         async () => {
           const latest = await safeSample(probe, effective);
           if (latest?.state === "idle") return true;
-          declinedBeforeStart = true;
-          console.error(`[host-run] ${latest?.reason ?? "presence check failed"} before launch; forwarding ${options.label}`);
+          declinedReason = latest?.reason ?? "presence check failed";
           return false;
         },
       );
-      if (!declinedBeforeStart) {
+      if (declinedReason !== null) {
+        if (exitCode !== 0) return exitCode;
+        console.error(`[host-run] ${declinedReason} before launch; forwarding ${options.label}`);
+      } else {
         if (state.stoppedFor === null) return exitCode;
         const left = terminateLeftovers(state.seen);
         console.error(
@@ -1863,11 +1865,12 @@ async function runLeasedCommand(
     const launch = async (descriptors: readonly number[], lendingReason: string | null): Promise<number> => {
           queueWaits.mark(null, queuedMilliseconds(performance.now()));
           if (claimDesktop) await claimDesktop();
-          if (beforeStart && !await beforeStart()) {
+          const startHere = beforeStart ? await beforeStart() : true;
+          if (cancellation.signal.aborted) return signalExitCode(cancellationState.signal ?? "SIGTERM");
+          if (!startHere) {
             record("canceled", null);
             return 0;
           }
-          if (cancellation.signal.aborted) return signalExitCode(cancellationState.signal ?? "SIGTERM");
           execution.admittedAt = new Date();
           execution.runStartedAt = performance.now();
           clearInterval(waitReporter);

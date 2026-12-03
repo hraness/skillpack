@@ -41,6 +41,7 @@ import {
   validateArtifactPath,
 } from "./mac-ui-forward";
 import { parseHostRunArguments, permitCapacity } from "./host-run";
+import { acquireMachineLock } from "./machine-lock";
 
 const hostRunScript = join(import.meta.dir, "host-run.ts");
 
@@ -1297,6 +1298,52 @@ describe("presence-aware placement (fixture presence, fake ssh)", () => {
       expect(run.stderr()).toContain("before launch; forwarding queued-ui");
     } finally {
       peer.stdin.end();
+      rmSync(f.root, { force: true, recursive: true });
+    }
+  }, 120_000);
+
+  remoteMac("canceling during the final presence sample prevents local and remote launch", async () => {
+    const f = fixture();
+    try {
+      const env = presenceConfig(f, {});
+      const machine = join(f.root, "machine.lock");
+      const config = join(f.root, "machine.json");
+      writeFileSync(config, JSON.stringify({ macUi: { path: machine } }));
+      const marker = join(f.root, "command-ran");
+      const preload = join(f.root, "cancel-during-preflight.ts");
+      const presenceModule = join(dirname(hostRunScript), "presence.ts");
+      writeFileSync(preload, `
+        import { spyOn } from "bun:test";
+        import * as presence from ${JSON.stringify(presenceModule)};
+        const original = presence.presenceProbe;
+        spyOn(presence, "presenceProbe").mockImplementation((environment) => {
+          const fixture = original(environment);
+          let samples = 0;
+          return { async sample() {
+            const facts = await fixture.sample();
+            if (++samples !== 2) return facts;
+            // Let the real scheduler receive its signal while the final probe is pending.
+            await new Promise((resolve) => {
+              process.once("SIGTERM", resolve);
+              process.kill(process.pid, "SIGTERM");
+            });
+            return { ...facts, keyIdleSeconds: 30 };
+          }};
+        });
+      `);
+      const run = spawnSync(process.execPath, ["--preload", preload, hostRunScript,
+        "--lane=mac-ui", "--label=canceled-ui", "--", "touch", marker], {
+        cwd: f.local, encoding: "utf8",
+        env: { ...f.env, ...env, LOCAL_EFFICIENCY_MACHINE_LOCK_CONFIG: config },
+        timeout: 60_000,
+      });
+      expect(run.status, run.stderr).toBe(143);
+      expect(existsSync(marker)).toBe(false);
+      expect(run.stderr).not.toContain("forwarding canceled-ui");
+      const next = await acquireMachineLock({ path: machine, mode: "shared", source: "test", waitTimeoutMilliseconds: 1000 },
+        { aqua: true, log: () => {} });
+      try { expect(next).not.toBeNull(); } finally { next?.release(); }
+    } finally {
       rmSync(f.root, { force: true, recursive: true });
     }
   }, 120_000);
