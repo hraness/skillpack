@@ -42,6 +42,7 @@ import {
 } from "./mac-ui-forward";
 import { parseHostRunArguments, permitCapacity } from "./host-run";
 import { acquireMachineLock } from "./machine-lock";
+import { readThroughputEvents } from "./telemetry";
 
 const hostRunScript = join(import.meta.dir, "host-run.ts");
 
@@ -284,7 +285,13 @@ function sh(cwd: string, command: string): string {
   return result.stdout.trim();
 }
 
-const passThroughModule = (root: string): string => {
+// A real OS signal reaches host-run while the simulated operation is suspended.
+const receiveTerm = `await new Promise((resolve) => {
+  process.once("SIGTERM", resolve);
+  process.kill(process.pid, "SIGTERM");
+});`;
+
+const passThroughModule = (root: string, cancelDuringCleanup = false): string => {
   const modulePath = join(root, "host-resources.js");
   writeFileSync(modulePath, `
     import { closeSync, openSync, appendFileSync } from "node:fs";
@@ -293,7 +300,12 @@ const passThroughModule = (root: string): string => {
         async withLease(claims, callback) {
           appendFileSync(${JSON.stringify(join(root, "claims.log"))}, JSON.stringify({ profile: options.profile.id, claims }) + "\\n");
           const descriptor = openSync("/dev/null", "r");
-          try { return await callback({ inheritedFileDescriptor: descriptor }); } finally { closeSync(descriptor); }
+          try {
+            return await callback({ inheritedFileDescriptor: descriptor });
+          } finally {
+            ${cancelDuringCleanup ? `if (claims.some((claim) => claim.resource === "cpu")) { ${receiveTerm} }` : ""}
+            closeSync(descriptor);
+          }
         },
       };
     }
@@ -399,6 +411,7 @@ function fixture(options: FixtureOptions = {}): Fixture {
   mkdirSync(bin);
   writeFileSync(join(bin, "ssh"), [
     "#!/bin/bash",
+    'if [ -n "${FAKE_SSH_LOG:-}" ]; then echo ssh >> "$FAKE_SSH_LOG"; fi',
     "while [ $# -gt 0 ]; do case \"$1\" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done",
     "host=$1; shift",
     "if [ -n \"${FAKE_SSH_FAIL:-}\" ]; then echo \"ssh: connect to host $host port 22: Connection refused\" >&2; exit 255; fi",
@@ -1302,51 +1315,62 @@ describe("presence-aware placement (fixture presence, fake ssh)", () => {
     }
   }, 120_000);
 
-  remoteMac("canceling during the final presence sample prevents local and remote launch", async () => {
-    const f = fixture();
-    try {
-      const env = presenceConfig(f, {});
-      const machine = join(f.root, "machine.lock");
-      const config = join(f.root, "machine.json");
-      writeFileSync(config, JSON.stringify({ macUi: { path: machine } }));
-      const marker = join(f.root, "command-ran");
-      const preload = join(f.root, "cancel-during-preflight.ts");
-      const presenceModule = join(dirname(hostRunScript), "presence.ts");
-      writeFileSync(preload, `
-        import { spyOn } from "bun:test";
-        import * as presence from ${JSON.stringify(presenceModule)};
-        const original = presence.presenceProbe;
-        spyOn(presence, "presenceProbe").mockImplementation((environment) => {
-          const fixture = original(environment);
-          let samples = 0;
-          return { async sample() {
-            const facts = await fixture.sample();
-            if (++samples !== 2) return facts;
-            // Let the real scheduler receive its signal while the final probe is pending.
-            await new Promise((resolve) => {
-              process.once("SIGTERM", resolve);
-              process.kill(process.pid, "SIGTERM");
+  describe("canceling during the final presence sample or subsequent lease cleanup", () => {
+    for (const phase of ["final presence sample", "lease cleanup"] as const) {
+      remoteMac(`SIGTERM in the ${phase} prevents local and remote launch`, async () => {
+        const f = fixture();
+        try {
+          const env = presenceConfig(f, {});
+          const allocator = passThroughModule(f.root, phase === "lease cleanup");
+          const machine = join(f.root, "machine.lock");
+          const config = join(f.root, "machine.json");
+          writeFileSync(config, JSON.stringify({ macUi: { path: machine } }));
+          const marker = join(f.root, "command-ran");
+          const sshLog = join(f.root, "ssh-calls");
+          const preload = join(f.root, "cancel-during-preflight.ts");
+          const presenceModule = join(dirname(hostRunScript), "presence.ts");
+          writeFileSync(preload, `
+            import { spyOn } from "bun:test";
+            import * as presence from ${JSON.stringify(presenceModule)};
+            const original = presence.presenceProbe;
+            spyOn(presence, "presenceProbe").mockImplementation((environment) => {
+              const fixture = original(environment);
+              let samples = 0;
+              return { async sample() {
+                const facts = await fixture.sample();
+                if (++samples !== 2) return facts;
+                ${phase === "final presence sample" ? receiveTerm : ""}
+                return { ...facts, keyIdleSeconds: 30 };
+              }};
             });
-            return { ...facts, keyIdleSeconds: 30 };
-          }};
-        });
-      `);
-      const run = spawnSync(process.execPath, ["--preload", preload, hostRunScript,
-        "--lane=mac-ui", "--label=canceled-ui", "--", "touch", marker], {
-        cwd: f.local, encoding: "utf8",
-        env: { ...f.env, ...env, LOCAL_EFFICIENCY_MACHINE_LOCK_CONFIG: config },
-        timeout: 60_000,
-      });
-      expect(run.status, run.stderr).toBe(143);
-      expect(existsSync(marker)).toBe(false);
-      expect(run.stderr).not.toContain("forwarding canceled-ui");
-      const next = await acquireMachineLock({ path: machine, mode: "shared", source: "test", waitTimeoutMilliseconds: 1000 },
-        { aqua: true, log: () => {} });
-      try { expect(next).not.toBeNull(); } finally { next?.release(); }
-    } finally {
-      rmSync(f.root, { force: true, recursive: true });
+          `);
+          const run = spawnSync(process.execPath, ["--preload", preload, hostRunScript,
+            "--lane=mac-ui", "--label=canceled-ui", "--", "touch", marker], {
+            cwd: f.local, encoding: "utf8",
+            env: {
+              ...f.env, ...env, ATET_HOST_RESOURCES_MODULE: allocator, FAKE_SSH_LOG: sshLog,
+              LOCAL_EFFICIENCY_MACHINE_LOCK_CONFIG: config, LOCAL_EFFICIENCY_TELEMETRY: "on",
+            },
+            timeout: 60_000,
+          });
+          expect(run.status, run.stderr).toBe(143);
+          expect(existsSync(marker)).toBe(false);
+          expect(existsSync(sshLog)).toBe(false);
+          expect(run.stderr).not.toContain("forwarding canceled-ui");
+          const records = join(f.root, "state", "telemetry-v1");
+          const events = readThroughputEvents(records, { days: 1, limit: 10 });
+          expect(events.filter((event) => event.label === "canceled-ui")).toMatchObject([
+            { outcome: "canceled", exitCode: 143, admittedAt: null },
+          ]);
+          const next = await acquireMachineLock({ path: machine, mode: "shared", source: "test", waitTimeoutMilliseconds: 1000 },
+            { aqua: true, log: () => {} });
+          try { expect(next).not.toBeNull(); } finally { next?.release(); }
+        } finally {
+          rmSync(f.root, { force: true, recursive: true });
+        }
+      }, 120_000);
     }
-  }, 120_000);
+  });
 
   remoteMac("a UI run here stops when the owner starts typing and reruns on the other Mac", async () => {
     const f = fixture();

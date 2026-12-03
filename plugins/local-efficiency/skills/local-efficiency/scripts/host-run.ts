@@ -1862,13 +1862,14 @@ async function runLeasedCommand(
       }, digest.slice(0, 16));
     };
     let claimDesktop: (() => Promise<void>) | undefined;
+    let declinedBeforeStart = false;
     const launch = async (descriptors: readonly number[], lendingReason: string | null): Promise<number> => {
           queueWaits.mark(null, queuedMilliseconds(performance.now()));
           if (claimDesktop) await claimDesktop();
           const startHere = beforeStart ? await beforeStart() : true;
           if (cancellation.signal.aborted) return signalExitCode(cancellationState.signal ?? "SIGTERM");
           if (!startHere) {
-            record("canceled", null);
+            declinedBeforeStart = true;
             return 0;
           }
           execution.admittedAt = new Date();
@@ -2060,16 +2061,25 @@ async function runLeasedCommand(
         { signal: cancellation.signal, waitTimeoutMilliseconds: remainingWait() },
       );
     };
-    if (desktop === null) return await runWithCapability();
-    const result = await withAquaAdmission(desktop, () => cancellation.signal.aborted, async (claim, ciWait) => {
-      claimDesktop = claim;
-      waitedForCI = ciWait;
-      try { return await runWithCapability(); } finally {
-        releaseHolder(holderPath);
-        releaseHolder(waitingPath);
-        holderPath = waitingPath = null;
-      }
-    });
+    let result: number | null;
+    if (desktop === null) {
+      result = await runWithCapability();
+    } else {
+      result = await withAquaAdmission(desktop, () => cancellation.signal.aborted, async (claim, ciWait) => {
+        claimDesktop = claim;
+        waitedForCI = ciWait;
+        try { return await runWithCapability(); } finally {
+          releaseHolder(holderPath);
+          releaseHolder(waitingPath);
+          holderPath = waitingPath = null;
+        }
+      });
+    }
+    if (declinedBeforeStart) {
+      // The allocator also awaits lease cleanup. A real cancellation there takes precedence over forwarding.
+      if (cancellation.signal.aborted) return signalExitCode(cancellationState.signal ?? "SIGTERM");
+      record("canceled", null);
+    }
     return result ?? signalExitCode(cancellationState.signal ?? "SIGTERM");
   } catch (error: unknown) {
     if (cancellationState.signal !== null) return signalExitCode(cancellationState.signal);
