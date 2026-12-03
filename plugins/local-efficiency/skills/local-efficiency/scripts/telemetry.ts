@@ -55,6 +55,24 @@ export type QueueTiming = {
   readonly placement: "local" | "pinned" | "forwarded";
 };
 
+/** A CI desktop can become busy between local admissions, so a job may wait
+ * for the same class of local permit several times. Unclassified time (CI,
+ * presence and preparation) still counts toward total queue duration. */
+export class QueueWaitDurations {
+  capabilityMilliseconds = 0;
+  cpuMilliseconds = 0;
+  private resource: "capability" | "cpu" | null = null;
+  private since = 0;
+
+  mark(resource: "capability" | "cpu" | null, elapsedMilliseconds: number): void {
+    const waited = elapsedMilliseconds - this.since;
+    if (this.resource === "capability") this.capabilityMilliseconds += waited;
+    if (this.resource === "cpu") this.cpuMilliseconds += waited;
+    this.resource = resource;
+    this.since = elapsedMilliseconds;
+  }
+}
+
 function queueTimingRoot(telemetryRoot: string): string {
   return join(resolve(telemetryRoot, ".."), "queue-timing-v1");
 }

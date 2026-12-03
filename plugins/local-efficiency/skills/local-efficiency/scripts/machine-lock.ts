@@ -1,7 +1,9 @@
 /**
  * An optional machine-wide CI lock that `mac-ui` runs hold shared for the
  * whole command, so UI work never overlaps a timed benchmark on a Mac that
- * also runs CI.
+ * also runs CI. Desktop work joins CI's ticket queue and takes PATH.aqua
+ * exclusively before the machine gate. Forwarded compute only takes the
+ * shared machine lock.
  *
  * This speaks the same protocol as the CI runners' `ci-machine-lock.py`
  * (oh-app `.github/scripts/ci-machine-lock.py`), so the two interoperate:
@@ -24,7 +26,7 @@
  * account can write would hand that account this one.
  */
 
-import { mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { dlopen, FFIType, read } from "bun:ffi";
@@ -164,15 +166,73 @@ export function systemFlock(): FlockApi {
   return libc;
 }
 
-function openLockFile(path: string): number {
+function openLockFile(path: string, flags = "a+"): number {
   const previous = process.umask(0);
   try {
     mkdirSync(dirname(path), { mode: 0o777, recursive: true });
     // Node and Bun open files close-on-exec, so the command never inherits it.
-    return openSync(path, "a+", 0o666);
+    return openSync(path, flags, 0o666);
   } finally {
     process.umask(previous);
   }
+}
+
+function removeTicket(path: string): void {
+  try { unlinkSync(path); } catch { /* CI may already have removed a stale ticket. */ }
+}
+
+// Match oh-app's ci-machine-lock.py Ticket format: publish a locked file bearing
+// the time we asked, and let an observer discard tickets whose owner has exited.
+function arrivalTime(): bigint {
+  return BigInt(Math.floor((performance.timeOrigin + performance.now()) * 1_000)) * 1_000n;
+}
+
+function joinAquaQueue(queue: string, asked: bigint, api: FlockApi, log: (line: string) => void) {
+  const name = `${asked.toString().padStart(20, "0")}-${process.pid}`;
+  const path = join(queue, name);
+  const hidden = join(queue, `.${name}`);
+  const ticket = openLockFile(hidden, "wx+");
+  try {
+    const error = api.flock(ticket, LOCK_EX | LOCK_NB);
+    if (error !== 0) throw new Error(`could not lock new Aqua ticket (errno ${error})`);
+    renameSync(hidden, path);
+  } catch (error) {
+    closeSync(ticket);
+    removeTicket(hidden);
+    throw error;
+  }
+  let live = true;
+  const leave = (): void => {
+    if (!live) return;
+    live = false;
+    removeTicket(path);
+    closeSync(ticket);
+  };
+  const ahead = (): boolean => {
+    if (!live) return false;
+    let names: string[];
+    try { names = readdirSync(queue); } catch (error) {
+      log(`[host-run] leaving the Aqua queue ${queue}: ${String(error)}`);
+      leave();
+      return false;
+    }
+    for (const other of names) {
+      if (other >= name || !/^\d{20}-\d+$/.test(other)) continue;
+      const earlier = join(queue, other);
+      let descriptor: number;
+      try {
+        descriptor = openSync(earlier, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      } catch { continue; }
+      try {
+        if (!fstatSync(descriptor).isFile()) continue;
+        const error = api.flock(descriptor, LOCK_SH | LOCK_NB);
+        if (error === EWOULDBLOCK || error === EINTR) return true;
+        if (error === 0) removeTicket(earlier);
+      } finally { closeSync(descriptor); }
+    }
+    return false;
+  };
+  return { ahead, leave };
 }
 
 export type HeldMachineLock = { readonly release: () => void; readonly waitedMilliseconds: number };
@@ -184,6 +244,8 @@ export type AcquireOptions = {
   /** Polled between attempts; a truthy result cancels the wait. */
   readonly cancelled?: () => boolean;
   readonly exclusiveForTests?: boolean;
+  readonly aqua?: boolean;
+  readonly asked?: bigint;
 };
 
 export function describeHost(): string {
@@ -204,7 +266,7 @@ export async function acquireMachineLock(
   const log = options.log ?? ((line: string) => console.error(line));
   const exclusive = options.exclusiveForTests === true;
   const mode = exclusive ? LOCK_EX : LOCK_SH;
-  const kind = exclusive ? "exclusive" : "shared";
+  const kind = options.aqua ? "Aqua and shared" : exclusive ? "exclusive" : "shared";
   const descriptors: number[] = [];
   const closeAll = (): void => {
     for (const descriptor of descriptors.splice(0)) {
@@ -214,10 +276,11 @@ export async function acquireMachineLock(
   const started = now();
   const deadline = started + config.waitTimeoutMilliseconds;
   let announced = false;
-  const take = async (descriptor: number): Promise<"held" | "timeout" | "cancelled"> => {
+  const take = async (descriptor: number, operation: number, ahead?: () => boolean): Promise<boolean> => {
     for (;;) {
-      const error = flock(descriptor, mode | LOCK_NB);
-      if (error === 0) return "held";
+      if (options.cancelled?.() === true) return false;
+      const error = ahead?.() ? EWOULDBLOCK : flock(descriptor, operation | LOCK_NB);
+      if (error === 0) return true;
       if (error !== EWOULDBLOCK && error !== EINTR) {
         throw new Error(`flock on the machine lock failed (errno ${error})`);
       }
@@ -225,31 +288,41 @@ export async function acquireMachineLock(
         announced = true;
         log(
           `[host-run] waiting for the ${describeHost()} CI machine lock ${config.path}`
-          + ` (${kind}; a CI measurement holds or is waiting for it; timeout ${Math.round(config.waitTimeoutMilliseconds / 1_000)} s)`,
+          + ` (${kind}; timeout ${Math.round(config.waitTimeoutMilliseconds / 1_000)} s)`,
         );
       }
-      if (options.cancelled?.() === true) return "cancelled";
-      if (now() >= deadline) return "timeout";
+      if (now() >= deadline) throw new MachineLockTimeoutError(
+        `timed out after ${Math.round((now() - started) / 1_000)} s waiting for the ${kind} CI machine lock`
+        + ` ${config.path} on ${describeHost()}. Nothing ran; retry later`,
+      );
       await Bun.sleep(pollMilliseconds);
     }
   };
   try {
+    if (options.aqua) {
+      const path = `${config.path}.aqua`;
+      const aqua = openLockFile(path);
+      descriptors.push(aqua);
+      let ticket: ReturnType<typeof joinAquaQueue> | undefined;
+      try { ticket = joinAquaQueue(`${path}.queue`, options.asked ?? arrivalTime(), api, log); } catch (error) {
+        // CI also waits directly for Aqua if the queue directory is unavailable.
+        log(`[host-run] waiting directly for Aqua: ${String(error)}`);
+      }
+      try {
+        if (!await take(aqua, LOCK_EX, ticket?.ahead)) {
+          closeAll();
+          return null;
+        }
+      } finally { ticket?.leave(); }
+    }
     const gate = openLockFile(`${config.path}.gate`);
     descriptors.push(gate);
     const lock = openLockFile(config.path);
     descriptors.push(lock);
     for (const descriptor of [gate, lock]) {
-      const outcome = await take(descriptor);
-      if (outcome === "cancelled") {
+      if (!await take(descriptor, mode)) {
         closeAll();
         return null;
-      }
-      if (outcome === "timeout") {
-        closeAll();
-        throw new MachineLockTimeoutError(
-          `timed out after ${Math.round((now() - started) / 1_000)} s waiting for the ${kind} CI machine lock`
-          + ` ${config.path} on ${describeHost()}; a CI measurement is holding it. Nothing ran; retry later`,
-        );
       }
     }
     if (!exclusive) flock(gate, LOCK_UN);
@@ -260,4 +333,51 @@ export async function acquireMachineLock(
     closeAll();
     throw error;
   }
+}
+
+/**
+ * Neither queue can grant the other scheduler's resources. While local admission
+ * is pending, give the desktop back after one poll. If CI uses it in the
+ * meantime, relinquish the local permits before returning to our place in line.
+ */
+export async function withAquaAdmission<T>(
+  config: MachineLockConfig,
+  cancelled: () => boolean,
+  withLocalPermits: (claimDesktop: () => Promise<void>, waitedForCI: number) => Promise<T>,
+): Promise<T | null> {
+  let waitedForCI = 0;
+  const options = { aqua: true, asked: arrivalTime(), cancelled };
+  const retry = Symbol("CI took the desktop during local admission");
+  while (!cancelled()) {
+    // The CI timeout covers CI waits across attempts. Time spent waiting for
+    // the local scheduler uses its own queue budget.
+    const remaining = config.waitTimeoutMilliseconds - waitedForCI;
+    if (remaining <= 0) throw new MachineLockTimeoutError(`timed out waiting for the Aqua and shared CI machine lock ${config.path}`);
+    const started = performance.now();
+    let held = await acquireMachineLock({ ...config, waitTimeoutMilliseconds: remaining }, options);
+    waitedForCI += performance.now() - started;
+    if (held === null) return null;
+    const release = (): void => { held?.release(); held = null; };
+    const timer = setTimeout(release, pollMilliseconds);
+    try {
+      return await withLocalPermits(async () => {
+        clearTimeout(timer);
+        if (held === null) {
+          try {
+            held = await acquireMachineLock({ ...config, waitTimeoutMilliseconds: 0 }, { ...options, log: () => {} });
+          } catch (error) {
+            if (error instanceof MachineLockTimeoutError) throw retry;
+            throw error;
+          }
+        }
+        if (held === null || cancelled()) throw retry;
+      }, waitedForCI);
+    } catch (error) {
+      if (error !== retry) throw error;
+    } finally {
+      clearTimeout(timer);
+      release();
+    }
+  }
+  return null;
 }

@@ -500,16 +500,17 @@ machine lock:
 { "macUi": { "path": "/opt/ci-lock/machine.lock", "mode": "shared", "waitTimeoutSeconds": 3600 } }
 ```
 
-Every `mac-ui` run on that Mac, forwarded or started there, and every
-compute run forwarded to it, then holds the lock shared for the whole command. It speaks the runners'
-`ci-machine-lock.py` protocol: `flock` on the file plus its `.gate`, so a
-measurement waiting for the exclusive lock also holds back new UI runs.
+Every `mac-ui` run on that Mac, forwarded or started there, joins the CI
+desktop line in `.aqua.queue`, takes `.aqua` exclusively, then takes the
+machine lock shared. Pass the UI command directly to host-run so it reserves
+the desktop once. Forwarded compute takes the shared machine lock alone. Its
+`.gate` gives a waiting exclusive measurement priority over new shared holders.
 host-run implements the protocol itself instead of running the runner's
 script, which belongs to the CI account. Only `shared` is accepted.
 
-- The lock is taken before the `mac-ui` lease, so no UI slot is held while
-  CI measures. While blocked, host-run prints `waiting for the <host> CI
-  machine lock`.
+- A UI job awaiting CI leaves local permits available. When the local slots
+  take longer to arrive, it yields the desktop and returns to its place in
+  the CI queue as needed. The workstation rechecks presence before launch.
 - The command never inherits the lock. It is released when host-run exits
   for any reason, including Ctrl-C or a forwarded cancel.
 - A wait longer than `waitTimeoutSeconds` (default 3600, at most 7200) runs

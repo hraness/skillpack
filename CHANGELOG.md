@@ -1,5 +1,9 @@
 # Changelog
 
+## local-efficiency 0.19.1 - 2026-12-03
+
+- On a Mac configured to share its machine lock with CI, fallback `mac-ui` jobs join the same desktop queue as native and simulator tests. Headless compute continues to take the shared machine lock.
+
 ## local-efficiency 0.19.0 - 2026-12-03
 
 - The throughput report breaks each lane's measured queue time into time waiting for its capability slot and time waiting for CPU admission. Its JSON includes the number of measured attempts and whether they ran locally, were pinned here or arrived from another host. Older attempts still count toward the overall queue time.

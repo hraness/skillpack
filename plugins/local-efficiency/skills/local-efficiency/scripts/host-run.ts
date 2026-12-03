@@ -33,7 +33,9 @@ import {
   acquireMachineLock,
   machineLockTimeoutExitCode,
   resolveMachineLockConfig,
+  withAquaAdmission,
   type HeldMachineLock,
+  type MachineLockConfig,
 } from "./machine-lock";
 import {
   type ComputeForwardConfig,
@@ -77,6 +79,7 @@ import {
 import {
   type ThroughputOutcome,
   appendQueueTiming,
+  QueueWaitDurations,
   appendThroughputEvent,
   commandDigest,
   newThroughputEvent,
@@ -1583,21 +1586,30 @@ async function placeMacUiRun(
     if (placement.here) {
       console.error(`[host-run] placing ${options.label} on ${thisHostName()}: ${placement.reason}`);
       const state: HandoffState = { seen: new Map(), stoppedFor: null };
+      let declinedBeforeStart = false;
       const exitCode = await runHere(
         options,
         environment,
         false,
         macUiHandoffWatcher(probe, effective, state, (line) => console.error(line)),
+        async () => {
+          const latest = await safeSample(probe, effective);
+          if (latest?.state === "idle") return true;
+          declinedBeforeStart = true;
+          console.error(`[host-run] ${latest?.reason ?? "presence check failed"} before launch; forwarding ${options.label}`);
+          return false;
+        },
       );
-      if (state.stoppedFor === null) return exitCode;
-      const left = terminateLeftovers(state.seen);
-      console.error(
-        `[host-run] ${options.label} stopped on ${thisHostName()} (${state.stoppedFor.reason})`
-        + `${left > 0 ? `; sent TERM to ${left} leftover process${left === 1 ? "" : "es"}` : ""}`
-        + `; rerunning it on ${forward.forwardTo}`,
-      );
+      if (!declinedBeforeStart) {
+        if (state.stoppedFor === null) return exitCode;
+        const left = terminateLeftovers(state.seen);
+        console.error(
+          `[host-run] ${options.label} stopped on ${thisHostName()} (${state.stoppedFor.reason})`
+          + `${left > 0 ? `; sent TERM to ${left} leftover process${left === 1 ? "" : "es"}` : ""}`
+          + `; rerunning it on ${forward.forwardTo}`,
+        );
+      }
       lastRemoteAttempt = Number.NEGATIVE_INFINITY;
-      continue;
     }
     if (performance.now() - lastRemoteAttempt >= retryMs) {
       lastRemoteAttempt = performance.now();
@@ -1630,6 +1642,7 @@ async function runHere(
   environment: NodeJS.ProcessEnv,
   forwarded: boolean,
   watch: Watcher | null,
+  beforeStart?: () => Promise<boolean>,
 ): Promise<number> {
   if (!capabilityPlatformSupported(options.lane)) {
     throw new Error(`the ${options.lane} capability lane requires macOS`);
@@ -1641,14 +1654,15 @@ async function runHere(
       throw new Error("nested host-run cannot escalate its outer mode or capability lane");
     }
     assertInheritedLeaseDescriptors(inherited);
+    if (beforeStart && !await beforeStart()) return 0;
     return (await spawnCommand(options.command, options.cwd, environment, [], null, watch)).exitCode;
   }
-  // A machine that also runs timed CI measurements may name a CI machine
-  // lock. mac-ui runs, and compute runs forwarded here from a workstation,
-  // hold it shared for the whole command, taken before the lane lease so no
-  // slot is held while CI measures.
+  if (options.lane === "mac-ui") {
+    return runLeasedCommand(options, environment, watch, beforeStart, resolveMachineLockConfig(environment));
+  }
+  // Forwarded compute shares the machine with builds and waits for exclusive measurements.
   let machineLock: HeldMachineLock | null = null;
-  if (options.lane === "mac-ui" || (options.lane === "compute" && forwarded)) {
+  if (options.lane === "compute" && forwarded) {
     const lockConfig = resolveMachineLockConfig(environment);
     if (lockConfig !== null) {
       const interrupted: { signal: NodeJS.Signals | null } = { signal: null };
@@ -1677,6 +1691,8 @@ async function runLeasedCommand(
   options: HostRunOptions,
   environment: NodeJS.ProcessEnv,
   watch: Watcher | null,
+  beforeStart?: () => Promise<boolean>,
+  desktop: MachineLockConfig | null = null,
 ): Promise<number> {
   const capacity = permitCapacity();
   const hostParallelism = availableParallelism();
@@ -1690,8 +1706,7 @@ async function runLeasedCommand(
   const holderRoot = resolveHolderRoot(stateRoot);
   const waitingRoot = resolveWholeMachineWaitRoot(stateRoot);
   const queuedAtMonotonic = performance.now();
-  let capabilityRequestedMs: number | null = null;
-  let cpuRequestedMs: number | null = null;
+  const queueWaits = new QueueWaitDurations();
   const queuedMilliseconds = (at: number): number => Math.max(0, Math.round(at - queuedAtMonotonic));
   const queuedAt = new Date();
   console.error(
@@ -1725,6 +1740,7 @@ async function runLeasedCommand(
     const finishedAt = new Date();
     try {
       const queueMilliseconds = queuedMilliseconds(execution.runStartedAt ?? performance.now());
+      queueWaits.mark(null, queueMilliseconds);
       const event = newThroughputEvent({
         admittedAt: execution.admittedAt?.toISOString() ?? null,
         capacity,
@@ -1749,8 +1765,8 @@ async function runLeasedCommand(
       appendQueueTiming(telemetryRoot, {
         runId: event.runId,
         finishedAt: event.finishedAt,
-        capabilityMilliseconds: capabilityRequestedMs === null ? 0 : (cpuRequestedMs ?? queueMilliseconds) - capabilityRequestedMs,
-        cpuMilliseconds: cpuRequestedMs === null ? 0 : queueMilliseconds - cpuRequestedMs,
+        capabilityMilliseconds: queueWaits.capabilityMilliseconds,
+        cpuMilliseconds: queueWaits.cpuMilliseconds,
         placement: environment.LOCAL_EFFICIENCY_FORWARDED === "1" ? "forwarded" : options.local ? "pinned" : "local",
       }, finishedAt);
     } catch {
@@ -1777,9 +1793,10 @@ async function runLeasedCommand(
       + (execution.lendingNote === "" ? "" : `; not borrowing: ${execution.lendingNote}`),
     );
   }, Number.isFinite(waitReportMilliseconds) && waitReportMilliseconds >= 10 ? waitReportMilliseconds : 60_000);
+  let waitedForCI = 0;
   const remainingWait = (): number => Math.max(
     1_000,
-    queueTimeoutMilliseconds - Math.round(performance.now() - queuedAtMonotonic),
+    queueTimeoutMilliseconds - Math.round(performance.now() - queuedAtMonotonic - waitedForCI),
   );
   let holderPath: string | null = null;
   let waitingPath: string | null = null;
@@ -1842,7 +1859,15 @@ async function runLeasedCommand(
         version: 1,
       }, digest.slice(0, 16));
     };
+    let claimDesktop: (() => Promise<void>) | undefined;
     const launch = async (descriptors: readonly number[], lendingReason: string | null): Promise<number> => {
+          queueWaits.mark(null, queuedMilliseconds(performance.now()));
+          if (claimDesktop) await claimDesktop();
+          if (beforeStart && !await beforeStart()) {
+            record("canceled", null);
+            return 0;
+          }
+          if (cancellation.signal.aborted) return signalExitCode(cancellationState.signal ?? "SIGTERM");
           execution.admittedAt = new Date();
           execution.runStartedAt = performance.now();
           clearInterval(waitReporter);
@@ -1916,7 +1941,7 @@ async function runLeasedCommand(
       }
     };
     const runWithCpu = async (outerDescriptors: readonly number[]): Promise<number> => {
-      cpuRequestedMs = queuedMilliseconds(performance.now());
+      queueWaits.mark("cpu", queuedMilliseconds(performance.now()));
       if (lending === null || options.mode === "exclusive" || permitCount >= capacity) {
         if (permitCount >= capacity) {
           // No loan starts while this run waits, so later runs cannot overtake it by borrowing.
@@ -2024,15 +2049,25 @@ async function runLeasedCommand(
       return result.value;
     };
     if (capabilityCoordinator === null) return await runWithCpu([]);
-    capabilityRequestedMs = queuedMilliseconds(performance.now());
-    return await capabilityCoordinator.withLease(
-      [{ resource: options.lane, amount: capabilityClaimAmount(options.lane, options.mode) }],
-      (lease) => runWithCpu([lease.inheritedFileDescriptor]),
-      {
-        signal: cancellation.signal,
-        waitTimeoutMilliseconds: remainingWait(),
-      },
-    );
+    const runWithCapability = () => {
+      queueWaits.mark("capability", queuedMilliseconds(performance.now()));
+      return capabilityCoordinator.withLease(
+        [{ resource: options.lane, amount: capabilityClaimAmount(options.lane, options.mode) }],
+        (lease) => runWithCpu([lease.inheritedFileDescriptor]),
+        { signal: cancellation.signal, waitTimeoutMilliseconds: remainingWait() },
+      );
+    };
+    if (desktop === null) return await runWithCapability();
+    const result = await withAquaAdmission(desktop, () => cancellation.signal.aborted, async (claim, ciWait) => {
+      claimDesktop = claim;
+      waitedForCI = ciWait;
+      try { return await runWithCapability(); } finally {
+        releaseHolder(holderPath);
+        releaseHolder(waitingPath);
+        holderPath = waitingPath = null;
+      }
+    });
+    return result ?? signalExitCode(cancellationState.signal ?? "SIGTERM");
   } catch (error: unknown) {
     if (cancellationState.signal !== null) return signalExitCode(cancellationState.signal);
     record("scheduler-error", null);
